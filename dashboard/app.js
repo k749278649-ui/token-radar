@@ -1,0 +1,199 @@
+(function () {
+  var BOARD = window.BOARD;
+  var rows = BOARD.rows;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function money(v) {
+    if (v == null) return '—';
+    if (v >= 1e9) return '$' + (v / 1e9).toFixed(2) + 'B';
+    if (v >= 1e6) return '$' + (v / 1e6).toFixed(v >= 1e8 ? 0 : 1) + 'M';
+    if (v >= 1e3) return '$' + (v / 1e3).toFixed(0) + 'K';
+    return '$' + Math.round(v);
+  }
+  function pct(v) { return v == null ? '—' : (v * 100).toFixed(1) + '%'; }
+  function chg(v) {
+    if (v == null) return '<span class="flat">—</span>';
+    var cls = v > 0.5 ? 'up' : (v < -0.5 ? 'down' : 'flat');
+    return '<span class="' + cls + '">' + (v > 0 ? '+' : '') + v.toFixed(1) + '%</span>';
+  }
+  function ageLabel(d) {
+    if (d == null) return 'unknown';
+    if (d < 30) return d + 'd';
+    if (d < 365) return Math.round(d / 30) + 'mo';
+    return (d / 365).toFixed(1) + 'y';
+  }
+
+  // Stats strip.
+  var stats = document.getElementById('stats');
+  function stat(k, v, sub) {
+    return '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v +
+      (sub ? ' <small>' + sub + '</small>' : '') + '</div></div>';
+  }
+  stats.innerHTML =
+    stat('Protocols ranked', rows.length, 'TVL ≥ $1M, no token') +
+    stat('Watchlist', BOARD.watchlist.count + ' / ' + BOARD.watchlist.count, 'TVL ≥ $50M · covered') +
+    stat('Total expected', money(BOARD.totals.expected_usd), 'implied ' + money(BOARD.totals.implied_usd)) +
+    stat('Data', esc(BOARD.as_of), 'DefiLlama snapshot') +
+    stat('Model', esc(BOARD.model), 'fitted on this snapshot');
+
+  // Controls.
+  var qEl = document.getElementById('q');
+  var catEl = document.getElementById('category');
+  var chainEl = document.getElementById('chain');
+  var tvlEl = document.getElementById('tvl');
+  var sortEl = document.getElementById('sort');
+  var countEl = document.getElementById('count');
+  var rowsEl = document.getElementById('rows');
+  var emptyEl = document.getElementById('empty');
+  var detailEl = document.getElementById('detail');
+
+  var cats = Array.from(new Set(rows.map(function (r) { return r.category; }))).sort();
+  cats.forEach(function (c) {
+    var o = document.createElement('option'); o.value = c; o.textContent = c; catEl.appendChild(o);
+  });
+  var chains = Array.from(new Set(rows.flatMap(function (r) { return r.chains; }))).sort();
+  chains.forEach(function (c) {
+    var o = document.createElement('option'); o.value = c; o.textContent = c; chainEl.appendChild(o);
+  });
+
+  var selected = null;
+  var sortKey = 'rank';
+
+  function readState() {
+    var p = new URLSearchParams(window.location.search);
+    if (p.get('q')) qEl.value = p.get('q');
+    if (p.get('category')) catEl.value = p.get('category');
+    if (p.get('chain')) chainEl.value = p.get('chain');
+    if (p.get('tvl')) tvlEl.value = p.get('tvl');
+    if (p.get('sort')) { sortEl.value = p.get('sort'); sortKey = p.get('sort'); }
+    var m = window.location.hash.match(/protocol=([a-z0-9-]+)/);
+    if (m) selected = m[1];
+  }
+
+  function writeState() {
+    var p = new URLSearchParams();
+    if (qEl.value) p.set('q', qEl.value);
+    if (catEl.value) p.set('category', catEl.value);
+    if (chainEl.value) p.set('chain', chainEl.value);
+    if (tvlEl.value !== '1000000') p.set('tvl', tvlEl.value);
+    if (sortKey !== 'rank') p.set('sort', sortKey);
+    var qs = p.toString();
+    var url = window.location.pathname + (qs ? '?' + qs : '') +
+      (selected ? '#protocol=' + selected : '');
+    history.replaceState(null, '', url);
+  }
+
+  function filtered() {
+    var q = qEl.value.trim().toLowerCase();
+    var cat = catEl.value, ch = chainEl.value, floor = Number(tvlEl.value);
+    var out = rows.filter(function (r) {
+      if (r.tvl_usd < floor) return false;
+      if (cat && r.category !== cat) return false;
+      if (ch && r.chains.indexOf(ch) === -1) return false;
+      if (q && (r.name + ' ' + r.slug + ' ' + r.category).toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    var key = sortKey;
+    out.sort(function (a, b) {
+      if (key === 'implied') return b.implied_usd - a.implied_usd;
+      if (key === 'tvl') return b.tvl_usd - a.tvl_usd;
+      if (key === 'age') return (b.age_days == null ? -1 : b.age_days) - (a.age_days == null ? -1 : a.age_days);
+      if (key === 'newest') return (a.age_days == null ? 1e9 : a.age_days) - (b.age_days == null ? 1e9 : b.age_days);
+      if (key === 'name') return a.name.localeCompare(b.name);
+      if (key === 'category') return a.category.localeCompare(b.category) || b.expected_usd - a.expected_usd;
+      if (key === 'odds') return b.launch_odds - a.launch_odds;
+      if (key === 'change') return (b.change_7d || 0) - (a.change_7d || 0);
+      if (key === 'rank') return a.rank - b.rank;
+      return b.expected_usd - a.expected_usd;
+    });
+    return out;
+  }
+
+  function render() {
+    var list = filtered();
+    countEl.textContent = 'Showing ' + list.length + ' of ' + rows.length + ' protocols';
+    emptyEl.hidden = list.length > 0;
+    rowsEl.innerHTML = list.map(function (r) {
+      return '<tr data-slug="' + esc(r.slug) + '" class="' +
+        (r.rank <= 3 ? 'top3 ' : '') + (selected === r.slug ? 'selected' : '') + '">' +
+        '<td class="rank">' + r.rank + '</td>' +
+        '<td><div class="name">' + esc(r.name) + '</div><div class="slug">' + esc(r.slug) + '</div></td>' +
+        '<td><span class="chip">' + esc(r.category) + '</span></td>' +
+        '<td class="chains">' + esc(r.chains.slice(0, 3).join(', ')) +
+          (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
+        '<td class="num">' + money(r.tvl_usd) + '</td>' +
+        '<td class="num">' + money(r.implied_usd) + '</td>' +
+        '<td class="num">' + pct(r.launch_odds) + '</td>' +
+        '<td class="num exp">' + money(r.expected_usd) + '</td>' +
+        '<td class="num">' + chg(r.change_7d) + '</td></tr>';
+    }).join('');
+    rowsEl.querySelectorAll('tr').forEach(function (tr) {
+      tr.addEventListener('click', function () { openDetail(tr.getAttribute('data-slug')); });
+    });
+    renderDetail();
+  }
+
+  function renderDetail() {
+    var r = rows.find(function (x) { return x.slug === selected; });
+    if (!r) { detailEl.classList.add('hidden'); detailEl.innerHTML = ''; return; }
+    var links = 'DefiLlama protocol record: ' + esc(r.slug);
+    detailEl.classList.remove('hidden');
+    detailEl.innerHTML =
+      '<button class="close" id="close-detail">✕ Close</button>' +
+      '<div class="eyebrow" style="color:var(--accent);font-size:11px;letter-spacing:.18em;text-transform:uppercase;font-weight:700">Rank #' + r.rank + ' · ' + esc(r.category) + '</div>' +
+      '<h2>' + esc(r.name) + '</h2>' +
+      '<div class="meta">' + esc(r.slug) + ' · ' + esc(r.chains.join(', ')) +
+      ' · Age ' + ageLabel(r.age_days) + ' · TVL rank #' + r.tvl_rank + '</div>' +
+      '<div class="big" style="margin-top:14px"><div class="lbl">Expected launch value</div>' +
+      '<div class="val">' + money(r.expected_usd) + '</div></div>' +
+      '<div class="breakdown">' +
+      '<div class="rowline"><span>TVL</span><span><code>' + money(r.tvl_usd) + '</code></span></div>' +
+      '<div class="rowline"><span>Peer multiple (' + (r.peer_multiple_source === 'category' ? esc(r.category) + ' median' : 'global median') + ')</span><span><code>' + r.peer_multiple.toFixed(2) + '×</code></span></div>' +
+      '<div class="rowline"><span>Implied value</span><span><code>' + money(r.implied_usd) + '</code></span></div>' +
+      '<div class="rowline"><span>Launch odds</span><span><code>' + pct(r.launch_odds) + '</code></span></div>' +
+      '<div class="rowline"><span>Growth factor (7d ' + (r.change_7d == null ? 'n/a' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + ')</span><span><code>' + r.growth_factor.toFixed(2) + '×</code></span></div>' +
+      '<div class="rowline"><span><b>Expected</b></span><span><code><b>' + money(r.expected_usd) + '</b></code></span></div>' +
+      '</div>' +
+      (r.description ? '<p style="color:var(--muted);font-size:13.5px;line-height:1.6">' + esc(r.description) + '</p>' : '') +
+      '<div class="farm"><h3>Farm plan — 7 steps</h3><ol>' +
+      r.farm_plan.map(function (s) {
+        return '<li>' + esc(s.action) + '<br><span class="cost">≈ $' + s.cost_usd.toFixed(2) + ' · ' + esc(s.time) + '</span></li>';
+      }).join('') + '</ol></div>' +
+      '<div class="links">' + links + '</div>';
+    document.getElementById('close-detail').addEventListener('click', function () {
+      selected = null; writeState(); render();
+    });
+  }
+
+  function openDetail(slug) { selected = slug; writeState(); render(); }
+
+  document.querySelectorAll('thead th[data-sort]').forEach(function (th) {
+    th.addEventListener('click', function () {
+      sortKey = th.getAttribute('data-sort');
+      sortEl.value = (sortKey === 'rank' || sortKey === 'name' || sortKey === 'category' ||
+        sortKey === 'odds' || sortKey === 'change') ? sortKey : sortKey;
+      if (['rank', 'name', 'category', 'odds', 'change'].indexOf(sortKey) === -1) sortEl.value = sortKey;
+      writeState(); render();
+    });
+  });
+  [qEl, catEl, chainEl, tvlEl, sortEl].forEach(function (el) {
+    el.addEventListener(el === qEl ? 'input' : 'change', function () {
+      if (el === sortEl) sortKey = sortEl.value;
+      writeState(); render();
+    });
+  });
+
+  document.getElementById('footer').innerHTML =
+    'Source: DefiLlama protocols snapshot, as of ' + esc(BOARD.as_of) + ' · Model ' + esc(BOARD.model) +
+    ' · Universe ' + BOARD.universe.toLocaleString('en-US') + ' protocols · “Records no token” is what the ' +
+    'snapshot says; a protocol on this board may still have a token its DefiLlama record does not carry. ' +
+    'Implied value is this board’s own claim about a launch that may never happen, not a price. ' +
+    'Nothing here is investment advice.';
+
+  readState();
+  render();
+})();

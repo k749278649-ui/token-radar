@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar — Pre-token DeFi protocols ranked by implied launch value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div class="eyebrow">Token Radar &middot; make.fun token-radar-01</div>
+  <h1>Token Radar<span class="dot">.</span></h1>
+  <p class="sub">Every protocol DefiLlama tracks that still records no token — ranked by what its
+  launch would be worth. Implied value comes from the protocol's own TVL against the
+  market-cap-per-TVL its token-bearing peers actually trade at; expected value folds in
+  how often protocols like it have launched. Click any row for the detail view and the
+  steps to farm it.</p>
+</header>
+<div class="stats" id="stats"></div>
+<div class="controls">
+  <input type="search" id="q" placeholder="Search name or slug…" aria-label="Search protocols">
+  <label>Category <select id="category"><option value="">All categories</option></select></label>
+  <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+  <label>TVL <select id="tvl">
+    <option value="1000000">≥ $1M</option>
+    <option value="10000000">≥ $10M</option>
+    <option value="50000000">≥ $50M · watchlist</option>
+  </select></label>
+  <label>Sort <select id="sort">
+    <option value="rank">Board rank</option>
+    <option value="expected">Expected value</option>
+    <option value="implied">Implied value</option>
+    <option value="tvl">TVL</option>
+    <option value="age">Oldest first</option>
+    <option value="newest">Newest first</option>
+  </select></label>
+  <span class="count" id="count"></span>
+</div>
+<div class="layout">
+  <div class="board-wrap">
+    <table>
+      <thead><tr>
+        <th data-sort="rank">#</th>
+        <th data-sort="name">Protocol</th>
+        <th data-sort="category">Category</th>
+        <th>Chains</th>
+        <th class="num" data-sort="tvl">TVL</th>
+        <th class="num" data-sort="implied">Implied</th>
+        <th class="num" data-sort="odds">Launch odds</th>
+        <th class="num" data-sort="expected">Expected</th>
+        <th class="num" data-sort="change">7d</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="empty" hidden>No protocols match this filter.</div>
+  </div>
+  <aside class="detail hidden" id="detail"></aside>
+</div>
+<details class="method">
+  <summary>How the board is built (model radar-1)</summary>
+  <p><b>Universe.</b> Every protocol in the DefiLlama snapshot. A protocol is a launch
+  candidate when its record carries <b>no token</b> — no market cap, no CoinGecko id, no
+  symbol — and it is not a wrapped or staked product of a token that already trades.
+  Out of scope: exchanges, bridges, liquid staking and liquid restaking products,
+  and names carrying “wrapped” or “staked” — the same rule the snapshot's own
+  watchlist was drawn with, so every watchlist protocol is on this board.</p>
+  <p><b>Implied value.</b> <code>implied = TVL × peer multiple</code>, where the peer
+  multiple is the median market-cap-per-TVL of the token-bearing protocols in the same
+  category (global median when a category has fewer than 8 peers), clamped to
+  0.05–5×. The multiples are fitted from the snapshot itself on every run.</p>
+  <p><b>Launch odds.</b> The empirical token rate among comparable dated protocols
+  (TVL ≥ $1M) in the same age bucket (0–180, 180–365, 365–730, 730–1100, &gt;1100
+  days); unknown age uses the global rate.</p>
+  <p><b>Expected value.</b> <code>expected = implied × launch odds × growth</code>, with
+  growth = 1 + clamp(7d change, −60%, +120%) × 0.25. The board ranks by implied value;
+  expected value is shown alongside as a second signal.</p>
+  <p><b>Farm plans.</b> Seven steps per protocol, derived from its own category, chains,
+  TVL and age — never from a list of names. Gas is priced by main chain, capital by TVL.</p>
+  <p><b>Honest limits.</b> “Records no token” is what the snapshot says; a protocol on
+  this board may still have a token its DefiLlama record does not carry. Implied value
+  is this board's own claim about a launch that may never happen, not a price. Nothing
+  here is investment advice.</p>
+</details>
+<footer id="footer"></footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
