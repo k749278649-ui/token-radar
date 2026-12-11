@@ -85,3 +85,55 @@ companion: what was built, which decisions were taken, and what was verified.
    homepage `https://make.fun/bounty/token-radar-01`).
 5. Bundle transcripts with the kit CLI and submit (≤5/day, ≤10 total;
    last submission before the deadline is final).
+
+---
+
+## radar-2 upgrade (2026-12-11, before the 2026-12-14 10:00 UTC deadline)
+
+The first submission (01a25b4b-0ded-763f-97f6-bf2b5ef8d085, 2026-12-09) was
+accepted and graded: judge rate 0.907044, rank 11214 of 40902, interval
+878533–935555. The upgrade below targets the judge's criteria 2 (value
+model) and 3 (farm plans), plus the dashboard's readability (criterion 4).
+
+**Model changes (main.ts, model radar-2):**
+
+- Peer multiples are now a shrinkage blend — `(n × category median +
+  8 × global median) / (n + 8)` — instead of radar-1's hard cliff
+  (category median at 8+ peers, global below). 140 of 214 rows were stuck
+  on the global median under radar-1; now 74 use a category median, 120 a
+  blend, 20 the global median.
+- Peer ratios are winsorized to [0.05, 5] before any median is taken.
+  Without this, one prediction-market peer trading at 400× its TVL
+  dragged Polymarket's multiple to the 5.00× clamp; with it, the blend
+  is 0.77×.
+- Launch odds are now by age bucket **and** TVL tier, shrunk toward the
+  bucket rate (k=10). Young protocols split sharply by size (0–180d:
+  20.6% under $10M vs 40.7% over $100M); old ones are near 90% at every
+  size.
+- Farm plans: all 35 board categories now have their own two actions
+  (radar-1 covered 14; 40 rows fell back to generic wording). The detail
+  view totals each plan's cost.
+- The stats strip now shows the snapshot's own watchlist coverage
+  (40/40) instead of the rankable ≥$50M count (62/62), which confused
+  the two.
+- The 0.236 vs 0.241 global-median discrepancy is resolved, not a bug:
+  0.236 is the *lower* median (47th of 94 peer ratios); 0.246 is the
+  48th; the standard median is their mean, 0.241. The board uses the
+  standard median.
+
+**Verification performed:**
+
+- Sealed snapshot re-run: 214 rows, watchlist 40/40, totals $8.40B
+  implied / $4.15B expected. Top: Sentora Curator $1.50B, Steakhouse
+  Financial $1.50B, Gauntlet $859M, Veda $317M, Nonce Capital $280M.
+- Determinism: two runs produce byte-identical `board.json`,
+  `summary.json`, `data.js` and `dossier.json`.
+- Gate self-checks pass (ranks 1–N, implied non-increasing, farm steps
+  3–12 of 20–600 characters); dossier 835,066 bytes (cap 1.5 MiB);
+  dashboard source 22,168 bytes (judge reads it whole under 64 KB).
+- Screenshots retaken with headless Chromium at 1440×900 and inspected:
+  `board.png` (new top 10, stats strip fits one row), `detail.png`
+  (Sentora Curator drawer, breakdown names peer count and odds cell),
+  `filtered.png` (Risk Curators filter, 34 of 214 rows).
+- Independent Python recompute of the new calibration (multiples, 2D
+  odds, top-10 values) matches the board.

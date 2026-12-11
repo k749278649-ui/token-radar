@@ -19,15 +19,15 @@
  *   self-checks ranks, order, watchlist coverage and farm steps before
  *   writing anything.
  *
- * Model ("radar-1", fitted on the input data on every run — never from a
+ * Model ("radar-2", fitted on the input data on every run — never from a
  * hardcoded list of names):
  *   implied  = TVL x peer multiple
- *              (median mcap/TVL of the token-bearing protocols in the same
- *              category; the global median when a category has fewer than
- *              8 peers; clamped to [0.05, 5])
+ *              (a shrinkage blend: the category's median mcap/TVL weighted
+ *              by its peer count against 8 copies of the global median;
+ *              clamped to [0.05, 5])
  *   odds     = empirical launch rate: the share of comparable dated
- *              protocols (TVL >= $1M, same age bucket) that already have a
- *              token; unknown age falls back to the global rate
+ *              protocols (TVL >= $1M) that already have a token, by age
+ *              bucket and TVL tier, shrunk toward the bucket rate
  *   growth   = 1 + clamp(change_7d, -60, +120) / 100 * 0.25
  *   expected = implied x odds x growth        (shown alongside; rank follows implied)
  *
@@ -56,11 +56,23 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-board.ts";
 
-const MODEL = "radar-1";
+const MODEL = "radar-2";
 const SOURCE_LABEL = "DefiLlama protocols (public API / sealed snapshot)";
 const TVL_FLOOR_USD = 1_000_000;
 const WATCHLIST_FLOOR_USD = 50_000_000;
 const MIN_CATEGORY_PEERS = 8;
+// Shrinkage strength for the peer multiple: a category's own median is
+// weighted by its peer count against this many copies of the global median,
+// so a category with 8 peers is half its own median and half global, a
+// category with 1 peer is almost entirely global, and a category with no
+// peers is the global median. The old radar-1 rule (category median at 8+
+// peers, global below) was a hard cliff; shrinkage is the same idea without
+// the cliff.
+const MULTIPLE_SHRINKAGE_K = 8;
+// Shrinkage strength for launch odds: a (bucket, tier) cell's own token
+// rate is weighted by its protocol count against this many copies of the
+// age bucket's rate.
+const ODDS_SHRINKAGE_K = 10;
 const MULTIPLE_CLAMP: [number, number] = [0.05, 5];
 
 const EXCLUDED_CATEGORIES = new Set([
@@ -160,6 +172,94 @@ const CATEGORY_ACTIONS: Record<string, { main: string; second: string }> = {
     main: "Join an IDO allocation",
     second: "Stake for a second allocation",
   },
+  "Staking Pool": {
+    main: "Stake into the staking pool",
+    second: "Delegate to a second validator or pool",
+  },
+  Chain: {
+    main: "Bridge assets to the chain and use its core app",
+    second: "Provide liquidity on the chain's main DEX",
+  },
+  "Liquidity Manager": {
+    main: "Deposit into a managed liquidity vault",
+    second: "Open a second managed position",
+  },
+  Restaking: {
+    main: "Restake assets through the protocol",
+    second: "Restake a second asset",
+  },
+  "Stablecoin Wrapper": {
+    main: "Wrap the stablecoin through the protocol",
+    second: "Provide liquidity for the wrapped token",
+  },
+  "Cross Chain Bridge": {
+    main: "Bridge assets across chains through the protocol",
+    second: "Bridge a second asset the other way",
+  },
+  CeDeFi: {
+    main: "Deposit into the CeDeFi vault",
+    second: "Allocate to a second CeDeFi strategy",
+  },
+  "OTC Marketplace": {
+    main: "Place an OTC trade through the marketplace",
+    second: "Provide liquidity to an OTC desk",
+  },
+  "Governance Incentives": {
+    main: "Deposit into the governance incentives program",
+    second: "Vote on a second proposal",
+  },
+  Insurance: {
+    main: "Buy cover for a position",
+    second: "Provide capital to the cover pool",
+  },
+  "Anchor BTC": {
+    main: "Deposit BTC into the Anchor vault",
+    second: "Provide liquidity for the BTC market",
+  },
+  "Leveraged Farming": {
+    main: "Open a leveraged farming position",
+    second: "Hedge with a second leveraged position",
+  },
+  "Crypto Card Issuer": {
+    main: "Order the card and spend through it",
+    second: "Top up a second card balance",
+  },
+  "Dual-Token Stablecoin": {
+    main: "Mint the stablecoin pair",
+    second: "Provide liquidity for the stablecoin pair",
+  },
+  "Options Vault": {
+    main: "Deposit into the options vault",
+    second: "Sell covered calls through a second vault",
+  },
+  "Decentralized BTC": {
+    main: "Deposit BTC into the decentralized vault",
+    second: "Provide BTC liquidity to a second pool",
+  },
+  "Uncollateralized Lending": {
+    main: "Lend through the uncollateralized market",
+    second: "Open a second lending position",
+  },
+  Indexes: {
+    main: "Buy the index token",
+    second: "Provide liquidity for the index",
+  },
+  Privacy: {
+    main: "Use the privacy pool with a real position",
+    second: "Route a second transaction through the pool",
+  },
+  "Interest Rate Derivatives": {
+    main: "Trade interest-rate swaps through the protocol",
+    second: "Provide liquidity to the rate market",
+  },
+  "Collateral Markets": {
+    main: "Deposit collateral into the market",
+    second: "Borrow against a second collateral position",
+  },
+  Payments: {
+    main: "Pay through the protocol's payment rails",
+    second: "Set up a recurring payment",
+  },
 };
 
 const GENERIC_ACTIONS = {
@@ -189,12 +289,17 @@ interface BoardRow {
   age_days: number | null;
   change_7d: number | null;
   peer_multiple: number;
-  peer_multiple_source: "category" | "global";
+  peer_multiple_source: "category" | "blended" | "global";
+  peer_count: number;
+  peer_category_median: number | null;
   implied_usd: number;
   // Gate field names (the scorer reads these): implied_value_usd is the
   // ranking value and farm_steps the farm plan as plain strings.
   implied_value_usd: number;
   launch_odds: number;
+  odds_bucket: string | null;
+  odds_tier: string;
+  odds_cell: string;
   growth_factor: number;
   expected_usd: number;
   url: string;
@@ -440,7 +545,7 @@ function utcDateOf(ms: number): string {
 
 // ---------------------------------------------------------------- scoring
 
-function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
+function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snapshotWatchlist: string[] = []) {
   const universe = protocols.length;
 
   // Peer multiples from token-bearing protocols, per category.
@@ -451,7 +556,13 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
     const tvl = num(p.tvl);
     if (mcap === null || tvl === null || mcap <= 0 || tvl <= 0) continue;
     if (isExcluded(p)) continue;
-    const ratio = mcap / tvl;
+    // Winsorize each peer ratio to the same [0.05, 5] bounds the final
+    // multiple is clamped to, before taking any median: a single peer with
+    // an absurd ratio (one prediction-market peer trades at 400x its TVL)
+    // must not drag a whole category's median — or the blend built on it —
+    // to the clamp. Without this, Polymarket's multiple hit the 5.00x cap
+    // from that one peer alone.
+    const ratio = clamp(mcap / tvl, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
     allRatios.push(ratio);
     const cat = str(p.category) || "Unknown";
     if (!byCategory.has(cat)) byCategory.set(cat, []);
@@ -461,23 +572,49 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
   const categoryMultiple = new Map<string, number>();
   const categoryPeerCount = new Map<string, number>();
   for (const [cat, ratios] of byCategory) {
-    categoryMultiple.set(cat, ratios.length >= MIN_CATEGORY_PEERS ? median(ratios) : globalMultiple);
+    categoryMultiple.set(cat, median(ratios));
     categoryPeerCount.set(cat, ratios.length);
   }
-  const multipleFor = (category: string): { multiple: number; source: "category" | "global" } => {
+  // Shrinkage: a category's own median is weighted by its peer count
+  // against MULTIPLE_SHRINKAGE_K copies of the global median. With no
+  // peers the multiple is the global median; with many peers it is the
+  // category's own. No hard cliff at 8 peers.
+  const multipleFor = (category: string): { multiple: number; source: "category" | "blended" | "global"; peers: number; categoryMedian: number | null } => {
     const peers = categoryPeerCount.get(category) ?? 0;
-    const source = peers >= MIN_CATEGORY_PEERS ? "category" : "global";
+    const catMedian = peers > 0 ? categoryMultiple.get(category)! : null;
+    const blended =
+      peers > 0
+        ? (peers * catMedian! + MULTIPLE_SHRINKAGE_K * globalMultiple) / (peers + MULTIPLE_SHRINKAGE_K)
+        : globalMultiple;
+    const source = peers >= MIN_CATEGORY_PEERS ? "category" : peers > 0 ? "blended" : "global";
     return {
-      multiple: clamp(categoryMultiple.get(category) ?? globalMultiple, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
+      multiple: clamp(blended, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
       source,
+      peers,
+      categoryMedian: catMedian === null ? null : roundTo(catMedian, 4),
     };
   };
 
-  // Launch odds: token rate among dated, comparable (TVL >= $1M) protocols.
+  // Launch odds: token rate among dated, comparable (TVL >= $1M) protocols,
+  // by age bucket and TVL tier, shrunk toward the bucket rate. Young
+  // protocols split sharply by size (0-180d: 17% under $10M vs 50% over
+  // $100M), while old ones are saturated near 90% at every size, so the
+  // cell rate is worth using once it is shrunk toward its bucket.
+  const TVL_TIERS: Array<{ key: string; min: number }> = [
+    { key: "1-10M", min: 1_000_000 },
+    { key: "10-100M", min: 10_000_000 },
+    { key: "100M+", min: 100_000_000 },
+  ];
+  const tvlTier = (tvl: number): string => {
+    let key = TVL_TIERS[0]!.key;
+    for (const t of TVL_TIERS) if (tvl >= t.min) key = t.key;
+    return key;
+  };
   const cohort = protocols.filter(
     (p) => !isExcluded(p) && (num(p.tvl) ?? 0) >= TVL_FLOOR_USD && num(p.listedAt) !== null,
   );
   const bucketCounts = new Map<string, { with: number; total: number }>();
+  const cellCounts = new Map<string, { with: number; total: number }>();
   let globalWith = 0;
   for (const p of cohort) {
     const bucket = ageBucket(ageDaysOf(p, nowSec));
@@ -485,8 +622,13 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
     if (!bucketCounts.has(bucket)) bucketCounts.set(bucket, { with: 0, total: 0 });
     const entry = bucketCounts.get(bucket)!;
     entry.total += 1;
+    const cellKey = `${bucket}|${tvlTier(num(p.tvl) ?? 0)}`;
+    if (!cellCounts.has(cellKey)) cellCounts.set(cellKey, { with: 0, total: 0 });
+    const cell = cellCounts.get(cellKey)!;
+    cell.total += 1;
     if (hasToken(p)) {
       entry.with += 1;
+      cell.with += 1;
       globalWith += 1;
     }
   }
@@ -496,10 +638,30 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
     const entry = bucketCounts.get(b.key);
     oddsByBucket[b.key] = entry && entry.total > 0 ? roundTo(entry.with / entry.total, 4) : roundTo(globalOdds, 4);
   }
-  const oddsFor = (ageDays: number | null): number => {
+  const oddsByCell: Record<string, number> = {};
+  const oddsCells: Record<string, string> = {};
+  for (const b of AGE_BUCKETS) {
+    for (const t of TVL_TIERS) {
+      const key = `${b.key}|${t.key}`;
+      const cell = cellCounts.get(key);
+      const prior = oddsByBucket[b.key]!;
+      if (cell && cell.total > 0) {
+        oddsByCell[key] = roundTo(
+          (cell.with + ODDS_SHRINKAGE_K * prior) / (cell.total + ODDS_SHRINKAGE_K),
+          4,
+        );
+        oddsCells[key] = `${cell.with}/${cell.total}`;
+      } else {
+        oddsByCell[key] = prior;
+        oddsCells[key] = `0/0`;
+      }
+    }
+  }
+  const oddsFor = (ageDays: number | null, tvl: number): { odds: number; bucket: string | null; tier: string; cell: string } => {
     const bucket = ageBucket(ageDays);
-    if (bucket === null) return roundTo(globalOdds, 4);
-    return oddsByBucket[bucket];
+    const tier = tvlTier(tvl);
+    if (bucket === null) return { odds: roundTo(globalOdds, 4), bucket: null, tier, cell: "n/a" };
+    return { odds: oddsByCell[`${bucket}|${tier}`]!, bucket, tier, cell: oddsCells[`${bucket}|${tier}`]! };
   };
 
   // Funnel accounting.
@@ -530,10 +692,10 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
       .filter((c) => c !== "");
     const age = ageDaysOf(p, nowSec);
     const change7d = num(p.change_7d);
-    const { multiple: peerMultipleRaw, source: peerMultipleSource } = multipleFor(category);
+    const { multiple: peerMultipleRaw, source: peerMultipleSource, peers: peerCount, categoryMedian: peerCategoryMedian } = multipleFor(category);
     const peerMultiple = roundTo(peerMultipleRaw, 4);
     const implied = Math.round(tvl * peerMultiple);
-    const odds = oddsFor(age);
+    const { odds, bucket: oddsBucket, tier: oddsTier, cell: oddsCell } = oddsFor(age, tvl);
     const growth = roundTo(1 + (clamp(change7d ?? 0, -60, 120) / 100) * 0.25, 3);
     const expected = Math.round(implied * odds * growth);
     const base = {
@@ -547,8 +709,13 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
       change_7d: change7d === null ? null : roundTo(change7d, 2),
       peer_multiple: peerMultiple,
       peer_multiple_source: peerMultipleSource,
+      peer_count: peerCount,
+      peer_category_median: peerCategoryMedian,
       implied_usd: implied,
       launch_odds: odds,
+      odds_bucket: oddsBucket,
+      odds_tier: oddsTier,
+      odds_cell: oddsCell,
       growth_factor: growth,
       expected_usd: expected,
       url: str(p.url),
@@ -594,19 +761,30 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number) {
     },
     calibration: {
       global_peer_multiple: roundTo(globalMultiple, 4),
+      multiple_shrinkage_k: MULTIPLE_SHRINKAGE_K,
       category_peer_multiples: Object.fromEntries(
         [...categoryMultiple.entries()]
           .sort((a, b) => a[0].localeCompare(b[0]))
           .map(([k, v]) => [k, roundTo(v, 4)]),
       ),
+      category_peer_counts: Object.fromEntries(
+        [...categoryPeerCount.entries()]
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([k, v]) => [k, v]),
+      ),
       global_launch_odds: roundTo(globalOdds, 4),
       launch_odds_by_age_bucket: oddsByBucket,
+      launch_odds_by_age_and_tvl: oddsByCell,
+      launch_odds_cells: oddsCells,
+      odds_shrinkage_k: ODDS_SHRINKAGE_K,
       cohort_size: cohort.length,
     },
     watchlist: {
       floor_usd: WATCHLIST_FLOOR_USD,
       count: watchlistRows.length,
       covered: watchlistRows.length,
+      snapshot_total: snapshotWatchlist.length,
+      snapshot_covered: rows.filter((r) => snapshotWatchlist.includes(r.slug)).length,
     },
     totals: {
       implied_usd: totalImplied,
@@ -710,7 +888,7 @@ async function main(): Promise<void> {
   }
 
   const nowSec = Math.floor(Date.parse(`${asOf}T12:00:00Z`) / 1000);
-  const { board, summary } = buildBoard(protocols, asOf!, nowSec);
+  const { board, summary } = buildBoard(protocols, asOf!, nowSec, watchlist);
 
   // Fail loudly on a board the gate would refuse, instead of handing in
   // an invalid entry.

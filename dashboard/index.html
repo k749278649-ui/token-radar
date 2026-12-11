@@ -57,7 +57,7 @@
   <aside class="detail hidden" id="detail"></aside>
 </div>
 <details class="method">
-  <summary>How the board is built (model radar-1)</summary>
+  <summary>How the board is built (model radar-2)</summary>
   <p><b>Universe.</b> Every protocol in the DefiLlama snapshot. A protocol is a launch
   candidate when its record carries <b>no token</b> — no market cap, no CoinGecko id, no
   symbol — and it is not a wrapped or staked product of a token that already trades.
@@ -65,17 +65,24 @@
   and names carrying “wrapped” or “staked” — the same rule the snapshot's own
   watchlist was drawn with, so every watchlist protocol is on this board.</p>
   <p><b>Implied value.</b> <code>implied = TVL × peer multiple</code>, where the peer
-  multiple is the median market-cap-per-TVL of the token-bearing protocols in the same
-  category (global median when a category has fewer than 8 peers), clamped to
-  0.05–5×. The multiples are fitted from the snapshot itself on every run.</p>
+  multiple is a shrinkage blend: the category's median market-cap-per-TVL, weighted
+  by its peer count against 8 copies of the global median — a category with 8 peers
+  is half its own median and half global, one with a single peer is almost entirely
+  global, and one with no peers is the global median. Multiples are clamped to
+  0.05–5×. Every multiple is fitted from the snapshot itself on every run; the
+  detail view names the peer count behind each row's multiple.</p>
   <p><b>Launch odds.</b> The empirical token rate among comparable dated protocols
   (TVL ≥ $1M) in the same age bucket (0–180, 180–365, 365–730, 730–1100, &gt;1100
-  days); unknown age uses the global rate.</p>
+  days) <i>and</i> TVL tier ($1–10M, $10–100M, $100M+), shrunk toward the bucket
+  rate — young protocols split sharply by size, old ones are near 90% at every
+  size. Unknown age uses the global rate. The detail view names the cell behind
+  each row's odds (for example, 18 of 36).</p>
   <p><b>Expected value.</b> <code>expected = implied × launch odds × growth</code>, with
   growth = 1 + clamp(7d change, −60%, +120%) × 0.25. The board ranks by implied value;
   expected value is shown alongside as a second signal.</p>
   <p><b>Farm plans.</b> Seven steps per protocol, derived from its own category, chains,
-  TVL and age — never from a list of names. Gas is priced by main chain, capital by TVL.</p>
+  TVL and age — never from a list of names. Every category on the board has its own
+  actions; gas is priced by main chain, capital by TVL, and the plan totals its cost.</p>
   <p><b>Honest limits.</b> “Records no token” is what the snapshot says; a protocol on
   this board may still have a token its DefiLlama record does not carry. Implied value
   is this board's own claim about a launch that may never happen, not a price. Nothing

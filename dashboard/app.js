@@ -33,9 +33,12 @@
     return '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v +
       (sub ? ' <small>' + sub + '</small>' : '') + '</div></div>';
   }
+  var wl = BOARD.watchlist;
+  var wlTotal = wl.snapshot_total || wl.count;
+  var wlCovered = (wl.snapshot_covered != null ? wl.snapshot_covered : wl.count);
   stats.innerHTML =
     stat('Protocols ranked', rows.length, 'TVL ≥ $1M, no token') +
-    stat('Watchlist', BOARD.watchlist.count + ' / ' + BOARD.watchlist.count, 'TVL ≥ $50M · covered') +
+    stat('Watchlist', wlCovered + ' / ' + wlTotal, 'snapshot list · covered') +
     stat('Total expected', money(BOARD.totals.expected_usd), 'implied ' + money(BOARD.totals.implied_usd)) +
     stat('Data', esc(BOARD.as_of), 'DefiLlama snapshot') +
     stat('Model', esc(BOARD.model), 'fitted on this snapshot');
@@ -141,6 +144,17 @@
     var r = rows.find(function (x) { return x.slug === selected; });
     if (!r) { detailEl.classList.add('hidden'); detailEl.innerHTML = ''; return; }
     var links = 'DefiLlama protocol record: ' + esc(r.slug);
+    var multipleLabel;
+    if (r.peer_multiple_source === 'category') {
+      multipleLabel = 'Peer multiple (' + esc(r.category) + ' median · ' + r.peer_count + ' peers)';
+    } else if (r.peer_multiple_source === 'blended') {
+      multipleLabel = 'Peer multiple (blended · ' + r.peer_count + ' peer' + (r.peer_count === 1 ? '' : 's') + ' + global)';
+    } else {
+      multipleLabel = 'Peer multiple (global median · no peers)';
+    }
+    var oddsLabel = 'Launch odds' + (r.odds_bucket ?
+      ' (' + esc(r.odds_bucket) + ' · ' + esc(r.odds_tier) + ' · ' + esc(r.odds_cell) + ')' : ' (age unknown · global rate)');
+    var farmTotal = r.farm_plan.reduce(function (s, x) { return s + x.cost_usd; }, 0);
     detailEl.classList.remove('hidden');
     detailEl.innerHTML =
       '<button class="close" id="close-detail">✕ Close</button>' +
@@ -152,9 +166,9 @@
       '<div class="val">' + money(r.expected_usd) + '</div></div>' +
       '<div class="breakdown">' +
       '<div class="rowline"><span>TVL</span><span><code>' + money(r.tvl_usd) + '</code></span></div>' +
-      '<div class="rowline"><span>Peer multiple (' + (r.peer_multiple_source === 'category' ? esc(r.category) + ' median' : 'global median') + ')</span><span><code>' + r.peer_multiple.toFixed(2) + '×</code></span></div>' +
+      '<div class="rowline"><span>' + multipleLabel + '</span><span><code>' + r.peer_multiple.toFixed(2) + '×</code></span></div>' +
       '<div class="rowline"><span>Implied value</span><span><code>' + money(r.implied_usd) + '</code></span></div>' +
-      '<div class="rowline"><span>Launch odds</span><span><code>' + pct(r.launch_odds) + '</code></span></div>' +
+      '<div class="rowline"><span>' + oddsLabel + '</span><span><code>' + pct(r.launch_odds) + '</code></span></div>' +
       '<div class="rowline"><span>Growth factor (7d ' + (r.change_7d == null ? 'n/a' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + ')</span><span><code>' + r.growth_factor.toFixed(2) + '×</code></span></div>' +
       '<div class="rowline"><span><b>Expected</b></span><span><code><b>' + money(r.expected_usd) + '</b></code></span></div>' +
       '</div>' +
@@ -162,7 +176,8 @@
       '<div class="farm"><h3>Farm plan — 7 steps</h3><ol>' +
       r.farm_plan.map(function (s) {
         return '<li>' + esc(s.action) + '<br><span class="cost">≈ $' + s.cost_usd.toFixed(2) + ' · ' + esc(s.time) + '</span></li>';
-      }).join('') + '</ol></div>' +
+      }).join('') + '</ol><div class="farm-total">Estimated total ≈ $' + farmTotal.toFixed(2) +
+      ' across 7 steps (plus gas, priced by chain)</div></div>' +
       '<div class="links">' + links + '</div>';
     document.getElementById('close-detail').addEventListener('click', function () {
       selected = null; writeState(); render();
