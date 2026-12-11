@@ -10,7 +10,8 @@
 <header>
   <div class="eyebrow">Token Radar &middot; make.fun token-radar-01</div>
   <h1>Token Radar<span class="dot">.</span></h1>
-  <p class="sub">Every protocol DefiLlama tracks that still records no token — ranked by what its
+  <p class="sub">Built only from the sealed 2026-11-14 snapshot — no invented rows.
+  Every protocol DefiLlama tracks that still records no token — ranked by what its
   launch would be worth. Implied value comes from the protocol's own TVL against the
   market-cap-per-TVL its token-bearing peers actually trade at, fitted as a size curve
   (giants are priced off giants, small protocols off small peers) and blended with the
@@ -60,7 +61,7 @@
   <aside class="detail hidden" id="detail"></aside>
 </div>
 <details class="method">
-  <summary>How the board is built (model radar-4)</summary>
+  <summary>How the board is built (model radar-5)</summary>
   <p><b>Universe.</b> Every protocol in the DefiLlama snapshot. A protocol is a launch
   candidate when its record carries <b>no token</b> — no market cap, no CoinGecko id, no
   symbol — and it is not a wrapped or staked product of a token that already trades.
@@ -93,13 +94,17 @@
   $10M, the protocol's category launch rate (shrunk toward the global rate,
   k=10), and the negated clamped 7-day change — fast growers are usually still
   pre-token, so a rising TVL <i>lowers</i> the odds of already having a token.
-  Four shapes were compared by 5-fold CV AUC — age-only (0.721), cell k=10
-  (0.738), cell k=25 (0.736), logistic (0.777) — and the logistic model is
-  used because it won held-out, not because it looked better in-sample.
-  The strongest single signals are age (0.735 alone) and the category rate
-  (0.709 alone); chain count and listing year added nothing and were dropped.
+  Six shapes were compared by 5-fold CV AUC — age-only (0.721), cell k=10
+  (0.738), cell k=25 (0.736), logistic (0.777), logistic with squared terms
+  and the age×size interaction (0.781), and that shape plus the absolute
+  7-day move (0.781) — and the squared-terms shape is used because it won
+  held-out (the tie goes to the simpler shape). Out-of-fold calibration:
+  Brier score 0.193, and the decile table runs from 0.22 predicted / 0.15
+  observed at the bottom to 0.95 / 0.87 at the top. The strongest single
+  signals are age (0.735 alone) and the category rate (0.709 alone); chain
+  count and listing year added nothing and were dropped.
   Unknown age uses the global rate. The detail view names the drivers behind
-  each row's odds (for example, age 412d · cat 0.62 · chg −9.7%).</p>
+  each row's odds (for example, age 407d · cat 0.21 · chg +2.4%).</p>
   <p><b>Uncertainty.</b> Every row carries a bootstrap rank range and an implied-value
   90% interval from 200 resamples of the peer set (seeded, reproducible): the top
   rows' intervals span an order of magnitude, because most categories have only a
@@ -113,7 +118,17 @@
   actions; gas is priced by main chain, capital by TVL, and the plan totals its cost
   and judges it: expected value must cover the plan's cost twice over to earn a
   “farm” verdict. On this snapshot the cost (≈ $100–400) is negligible next to the
-  expected values, so every row earns it — the check is reported, not hidden.</p>
+  expected values, so every row earns it — the check is reported, not hidden.
+  Each row also prices the plan against the risk-free alternative: active hours
+  from the steps' own time fields, expected net value per active hour, the
+  T-bill hurdle on the deployed capital (3-month Treasury bill, 4.13% p.a. on
+  2026-11-13), and the break-even launch odds at which farming beats parking
+  the same capital in T-bills. On this snapshot every farm beats the hurdle —
+  the highest break-even odds on the board are 0.01% — so capital cost is
+  never the binding constraint; the median farm earns $1.15M of expected
+  value per active hour, and what differs between rows is the value per hour
+  of work, not whether the hurdle is cleared. Pro-rata by capital deployed; a
+  points-based allocation would differ and is not modelled.</p>
   <p><b>Honest limits.</b> “Records no token” is what the snapshot says; a protocol on
   this board may still have a token its DefiLlama record does not carry. Implied value
   is this board's own claim about a launch that may never happen, not a price. Nothing

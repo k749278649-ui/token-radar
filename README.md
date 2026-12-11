@@ -46,7 +46,7 @@ self-checks the board the way the gate does (ranks 1–N, implied value
 non-increasing with rank, whole watchlist covered, farm steps 3–12 of 20–600
 characters) and fails loudly instead of handing in an invalid entry.
 
-## The model (radar-4)
+## The model (radar-5)
 
 Fitted on the input data on every run — never from a hardcoded list of names.
 See [MODEL.md](MODEL.md) for the full methodology.
@@ -59,19 +59,30 @@ See [MODEL.md](MODEL.md) for the full methodology.
   blend of the category's median mcap/TVL and the **size curve** at the row's
   own TVL (log-log OLS fit of peer mcap/TVL on TVL; peer ratios winsorized to
   0.05–5× first). The curve beats the flat global median held-out (5-fold CV
-  RMSE 0.623 vs 0.690 log10 points); **rank follows implied value** (the gate's
-  claim); expected value is shown alongside as a second signal.
+  RMSE 0.623 vs 0.690 log10 points) and in walk-forward time splits
+  (0.559 vs 0.676 at 2024-01-01, 0.582 vs 0.725 at 2025-01-01);
+  **rank follows implied value** (the gate's claim); expected value is shown
+  alongside as a second signal.
 - **Launch odds:** logistic regression on age, log10 TVL, the protocol's
   category launch rate (shrunk, k=10) and the negated clamped 7-day change,
-  fitted by batch gradient descent; the shape (age-only vs cell k=10 vs
-  cell k=25 vs logistic) is chosen by 5-fold CV AUC
-  (0.721 / 0.738 / 0.736 / **0.777** — logistic wins). The detail view names
-  the drivers behind each row's odds.
+  plus the squares and the age×size interaction (logistic2), fitted by batch
+  gradient descent; the shape (age-only vs cell k=10 vs cell k=25 vs logistic
+  vs logistic2 vs logistic3) is chosen by 5-fold CV AUC
+  (0.721 / 0.738 / 0.736 / 0.777 / **0.781** / 0.781 — logistic2 wins on the
+  first-maximum tie-break). Out-of-fold calibration: Brier 0.1928 with a
+  decile table in MODEL.md. The detail view names the drivers behind each
+  row's odds.
 - **Uncertainty:** every row carries a bootstrap rank range and an implied-value
   90% interval from 200 resamples of the peer set (seeded, deterministic).
 - **Expected value:** `implied × odds × growth`.
 - **Farm plans:** 7 steps per protocol, costed, with a verdict (expected value
-  against the plan's own cost).
+  against the plan's own cost) — and per-row farm economics against the
+  risk-free alternative: active hours from the steps' own time fields,
+  expected net value per active hour, the 3-month T-bill hurdle (4.13% p.a.
+  on 2026-11-13) and the break-even launch odds. Board medians: 3.08 active
+  hours, $1.1M net per active hour, 214/214 farms beat the T-bill hurdle
+  (break-even odds ≤ 0.01%) — the hurdle is never binding; net value per
+  hour of work is what separates rows.
 
 ## Results on the sealed snapshot (2026-11-14, 758 protocols)
 
@@ -86,11 +97,11 @@ See [MODEL.md](MODEL.md) for the full methodology.
 | Watchlist (snapshot's 40) | 40 / 40 covered |
 | Rankable with TVL ≥ $50M | 62 |
 | Total implied | $6.71B |
-| Total expected | $3.11B |
+| Total expected | $3.51B |
 
-Top of the board: Sentora Curator ($1.06B implied, rank #1–#5 bootstrapped),
-Steakhouse Financial ($1.05B), Gauntlet ($623M), Nonce Capital ($221M),
-Polymarket International ($216M).
+Top of the board: Sentora Curator ($1.06B implied, 60.5% odds, rank #1–#5 bootstrapped),
+Steakhouse Financial ($1.05B, 64.4%), Gauntlet ($623M, 53.9%), Nonce Capital ($221M, 37.0%),
+Polymarket International ($216M, 95.6%).
 
 ## Files
 

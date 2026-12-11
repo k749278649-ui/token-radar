@@ -40,7 +40,9 @@
   var ocv = BOARD.calibration.odds_cv;
   var ocvKey = BOARD.calibration.odds_model_selected === 'cell25' ? 'cell_k25_auc' :
     BOARD.calibration.odds_model_selected === 'age' ? 'age_auc' :
-    BOARD.calibration.odds_model_selected === 'logistic' ? 'logistic_auc' : 'cell_k10_auc';
+    BOARD.calibration.odds_model_selected === 'logistic' ? 'logistic_auc' :
+    BOARD.calibration.odds_model_selected === 'logistic2' ? 'logistic2_auc' :
+    BOARD.calibration.odds_model_selected === 'logistic3' ? 'logistic3_auc' : 'cell_k10_auc';
   var ocvSelected = ocv[ocvKey];
   stats.innerHTML =
     stat('Protocols ranked', rows.length, 'TVL ≥ $1M, no token') +
@@ -64,7 +66,16 @@
   integ.textContent = 'Sealed snapshot ' + BOARD.as_of + ' · ' + BOARD.universe + ' protocols · ' +
     mcv.peers + ' token-bearing peers · ' + rows.length + ' ranked · 0 fabricated rows · ' +
     'curve RMSE ' + mcv.curve_rmse_log10.toFixed(2) + ' · odds AUC ' + ocvSelected.toFixed(2) +
-    ' (5-fold CV)' + wfTxt + ' · Huber curve tested and rejected (no held-out win).';
+    ' (5-fold CV)' + wfTxt + ' · Huber curve tested and rejected (no held-out win).' +
+    (function () {
+      var fe = BOARD.calibration.farm_economics;
+      if (!fe) return '';
+      var maxBe = 0;
+      rows.forEach(function (r) { if (r.farm_breakeven_odds > maxBe) maxBe = r.farm_breakeven_odds; });
+      return ' Farm: median net ' + money(fe.median_net_per_hour_usd) + ' per active hour · ' +
+        fe.rows_beating_tbill + '/' + fe.rows_total + ' farms beat the 4.13% T-bill hurdle' +
+        ' (break-even odds ≤' + (maxBe * 100).toFixed(2) + '%).';
+    })();
 
   // Controls.
   var qEl = document.getElementById('q');
@@ -202,6 +213,14 @@
       '<div class="rowline"><span><b>Expected</b></span><span><code><b>' + money(r.expected_usd) + '</b></code></span></div>' +
       '</div>' +
       (r.description ? '<p style="color:var(--muted);font-size:13.5px;line-height:1.6">' + esc(r.description) + '</p>' : '') +
+      '<div class="farm"><h3>Farm economics — vs the risk-free alternative</h3>' +
+      '<div class="breakdown">' +
+      '<div class="rowline"><span>Capital · active work</span><span><code>' + money(r.farm_capital_usd) + ' · ' + r.farm_active_hours.toFixed(2) + ' hours</code></span></div>' +
+      '<div class="rowline"><span>Expected net value per active hour</span><span><code>' + money(r.farm_expected_net_per_hour_usd) + '/hour</code></span></div>' +
+      '<div class="rowline"><span>Expected value per $1 of capital</span><span><code>$' + Number(r.farm_expected_per_dollar_capital).toLocaleString('en-US') + '</code></span></div>' +
+      '<div class="rowline"><span>T-bill hurdle · break-even odds</span><span><code>$' + r.farm_tbill_hurdle_usd.toFixed(2) + ' · ' + (r.farm_breakeven_odds * 100).toFixed(2) + '%</code></span></div>' +
+      '</div>' +
+      '<p style="color:var(--muted);font-size:13px;line-height:1.6">T-bill 4.13% p.a. (2026-11-13). Pro-rata by capital deployed; a points-based allocation would differ and is not modelled here.</p></div>' +
       '<div class="farm"><h3>Farm plan — 7 steps</h3><ol>' +
       r.farm_plan.map(function (s) {
         return '<li>' + esc(s.action) + '<br><span class="cost">≈ $' + s.cost_usd.toFixed(2) + ' · ' + esc(s.time) + '</span></li>';

@@ -303,3 +303,90 @@ net-per-hour farm economics, a T-bill farm hurdle, and an
 evidence-first cover. A "12-month odds" framing is not constructible
 (the snapshot has no launch dates). Huber was already tested and
 rejected on this snapshot.
+
+## Round 5 (2026-12-11) — logistic2 odds, farm economics vs T-bills, retaken screenshots
+
+**What changed:**
+
+- **as-of bug fixed.** The sealed snapshot's file mtime is the Unix epoch
+  on disk, so the pipeline's default as-of (file mtime) produced
+  1970-01-01 and every protocol age computed as 0 days (first radar-5
+  run: age AUC 0.5, all bucket odds 0.543, wrong odds). `main.ts` now
+  prefers the snapshot's own `as_of` field (2026-11-14) when present,
+  else file mtime.
+- **Odds: logistic2.** Six shapes compared by 5-fold CV AUC on the
+  453-protocol cohort (folds by slug order, every run): age 0.721, cell
+  k=10 0.738, cell k=25 0.736, logistic 0.777, **logistic2 0.781**,
+  logistic3 0.781. logistic2 (base + age², logTVL², age×logTVL) wins on
+  the first-maximum tie-break over logistic3. Fitted weights
+  [-2.3069, 0.1626, 0.1447, 2.5738, 1.303, 0.1144, 0.2895, -0.0685].
+  Out-of-fold calibration added: Brier 0.1928, decile table from 0.215
+  predicted / 0.152 observed at the bottom to 0.948 / 0.872 at the top.
+  Top odds now: Polymarket 95.6% (was 92.2%), Steakhouse 64.4% (was
+  50.3%), Sentora 60.5% (was 43.3%), Gauntlet 53.9% (was 45.2%).
+  Totals: $6.71B implied / **$3.51B expected** (was $3.11B).
+- **Farm economics per row.** Active hours from the plan steps' own time
+  fields (step 1: 5 min, step 2: 30, step 3: 20, step 4: 10 min/week × 4,
+  step 6: 10, step 7: 10 min/week over the hold; the hold itself is
+  waiting, not work; values 2.42 / 2.75 / 3.08 hours); T-bill hurdle =
+  capital × 4.13% × hold years (3-month U.S. Treasury bill, secondary
+  market, 4.13% p.a. on 2026-11-13 — Federal Reserve H.15 / FRED TB3MS;
+  November 2026 monthly average 4.12%); break-even odds = (total cost +
+  hurdle) / (implied × growth); expected net per active hour; expected
+  per $1 of capital; beats-tbill flag. Board medians: active hours 3.08,
+  net per hour $1,146,856.5, break-even odds median 0, max 0.0001
+  (0.01%), EV per $1 capital median 39,649.1, **214/214 rows beat the
+  T-bill hurdle** — the honest finding is the hurdle is never binding;
+  what differs between rows is net value per hour of work, and the board
+  says so.
+- **Dashboard.** app.js `ocvKey` mapping extended for logistic2/logistic3;
+  integrity strip extended with the farm summary ("Farm: median net $1.1M
+  per active hour · 214/214 farms beat the 4.13% T-bill hurdle
+  (break-even odds ≤0.01%)"); detail view gained a "Farm economics — vs
+  the risk-free alternative" block (4 rows + T-bill/pro-rata note) placed
+  before the farm-plan steps; index.html header sub gained an
+  evidence-first sentence, method block updated to radar-5 with the
+  six-shape CV table, Brier/calibration, and the farm-economics
+  paragraph. The economics block was compacted from 6 rows + long note
+  to 4 rows + short note so the farm plan stays visible in the detail
+  screenshot.
+- **Screenshots retaken** (the round-4 blocker is gone): the Playwright
+  headless-shell binary at
+  `~/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell`
+  renders the dashboard correctly (the CLI chrome binary and the
+  hatch-chromium-sandbox wrapper do not). board.png and filtered.png at
+  1440×1050; detail.png at 1440×1400 so the Sentora drawer shows the
+  full breakdown, the farm-economics block and the first farm-plan steps
+  (all within the gate: long side ≤ 1440, short side ≥ 800, each file
+  ≤ 512 KiB: 239 KB / 370 KB / 242 KB). Each was visually inspected:
+  board shows radar-5 stats and the farm line in the integrity strip;
+  detail shows the economics block ($250 · 3.08 hours, $208M/hour net,
+  $2,566,847.6 per $1, hurdle $1.70 · break-even 0.00%) and farm plan
+  step 1; filtered shows Category "Risk Curators", "Showing 34 of 214
+  protocols".
+
+**Verification:**
+- Sealed snapshot re-run: 214 rows, watchlist 40/40 (62/62 at $50M),
+  totals $6.71B implied / $3.51B expected. Top implied unchanged:
+  Sentora $1,055M, Steakhouse $1,054M, Gauntlet $623M, Nonce $221M,
+  Polymarket $216M.
+- Determinism: two runs produce byte-identical `board.json`,
+  `summary.json`, `data.js`, `dossier.json` and dashboard copies.
+- Independent Python recompute (`/tmp/recompute5.py`, written from
+  scratch, no shared code) matches exactly: curve CV RMSE 0.623 / flat
+  0.690; walk-forward 0.559 vs 0.676 and 0.582 vs 0.725 (train/test
+  30/41 and 42/29); all six CV AUCs (0.721 / 0.738 / 0.736 / 0.777 /
+  0.781 / 0.781); Brier 0.1928 and all ten deciles; the eight logistic2
+  weights to 4 decimals; all 214 rows' implied, odds, expected and
+  every farm-economics field (0 mismatches).
+- Dashboard DOM check via the headless shell: integrity strip renders
+  with the farm summary and "Showing 214 of 214 protocols"; detail
+  view renders the economics block; filtered view renders 34 of 214.
+- Pipeline note: `deno` is no longer on this VM (the runtime was
+  replaced); `main.ts` is a plain Node program (stdlib only, header
+  documents `node main.ts`), and it runs cleanly under Node 24.22.1:
+  `node main.ts --input token-radar-01-kit/input/snapshot.json --out out`.
+- Gate self-checks pass; dossier 1,165,604 bytes (cap 1.5 MiB); dossier
+  text 30,162 bytes (budget 65,536).
+
+**Resubmission 4 outcome (2026-12-11):** _pending — to be filled after the CLI submit below._

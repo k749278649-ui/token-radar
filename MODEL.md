@@ -1,13 +1,18 @@
-# Model — radar-4
+# Model — radar-5
 
 Token Radar's scoring model, fitted on the input snapshot on every run. No
 protocol name is ever hardcoded into the model: every number below is computed
-from the snapshot itself. radar-4 replaces radar-3's (age, TVL) cell odds
-with a logistic regression on age, log TVL, the category launch rate and the
-negated 7-day change (CV AUC 0.777 vs 0.738), adds a walk-forward check for
-the size curve, tests and rejects a Huber curve fit, and adds a one-line
-integrity strip to the dashboard. The size curve, bootstrap, reconciliation
-and costed farm verdicts are unchanged.
+from the snapshot itself. radar-5 replaces radar-4's logistic odds with
+**logistic2** — the same four features plus their squares and the age×size
+interaction (CV AUC 0.781 vs 0.777) — reports out-of-fold calibration
+(Brier 0.1928, decile table), and adds per-row **farm economics against the
+risk-free alternative** (active hours, expected net value per active hour,
+the 3-month T-bill hurdle and the break-even launch odds). The dashboard
+cover is evidence-first, the screenshots are retaken from the radar-5 board,
+and the as-of default now prefers the snapshot's own `as_of` field (the
+sealed snapshot's file mtime is the epoch, which had zeroed every protocol
+age). The size curve, bootstrap, reconciliation and costed farm verdicts are
+unchanged.
 
 ## Data
 
@@ -141,12 +146,19 @@ held-out. The rejection was about the live pull, not about the shape.
 A logistic regression on the 453-protocol cohort of **comparable dated
 protocols** (TVL ≥ $1M, not excluded, with a listing date), fitted by batch
 gradient descent (learning rate 0.15, 3,000 iterations, L2 1.0) and scored
-for every row from its own snapshot fields:
+for every row from its own snapshot fields. radar-5 uses the **logistic2**
+shape — the four radar-4 features plus their squares and the age×size
+interaction:
 
 ```
 odds(p) = sigmoid(w0 + w1·age_years + w2·(log10(TVL) − 7)
-                  + w3·category_launch_rate(p) − w4·clamped_change_7d/100)
+                  + w3·category_launch_rate(p) − w4·clamped_change_7d/100
+                  + w5·age_years² + w6·(log10(TVL) − 7)²
+                  + w7·age_years·(log10(TVL) − 7))
 ```
+
+Fitted weights (recorded in the dossier's `calibration.logistic_odds`):
+`[-2.3069, 0.1626, 0.1447, 2.5738, 1.303, 0.1144, 0.2895, -0.0685]`.
 
 - **age_years**: days since listing / 365. Age is the strongest single
   signal (univariate AUC 0.735): older significant protocols usually have
@@ -163,18 +175,40 @@ odds(p) = sigmoid(w0 + w1·age_years + w2·(log10(TVL) − 7)
   i.e. 0.640 reversed): fast growers are usually still pre-token, so a
   rising TVL lowers the odds of already having a token.
 
-The shape itself is chosen by held-out testing, not by inspection. Four
+The shape itself is chosen by held-out testing, not by inspection. Six
 candidates were compared by 5-fold CV AUC on the 453-protocol cohort
 (folds by slug order, computed on every run): age-only 0.721, cell at
-k=10 0.738, cell at k=25 0.736, **logistic 0.777**. The logistic model
-wins and is used; had a simpler shape won, the board would use it. Chain
-count and listing year were also tried as extra features and dropped
-(CV 0.764 / 0.775 — no win over the four-feature model). The fitted
+k=10 0.738, cell at k=25 0.736, **logistic 0.777, logistic2 0.781,
+logistic3 0.781**. logistic2 wins — logistic3 ties it, and the
+first-maximum rule keeps the simpler shape. Chain count and listing year
+were also tried as extra features in radar-4 and dropped (CV 0.764 /
+0.775 — no win over the four-feature model); a Huber curve fit was tested
+in radar-4 and rejected (5-fold RMSE 0.626 vs OLS 0.623). The fitted
 weights and every category rate are recorded in the dossier's
 `calibration.logistic_odds`, so the odds are reproducible from the board
 alone. Unknown listing dates fall back to the global rate (54.3%). The
 detail view names the drivers behind each row's odds (for example,
-age 412d · cat 0.62 · chg −9.7%).
+Sentora Curator: age 407d · cat 0.21 · chg +2.4%).
+
+Out-of-fold calibration for the selected shape (computed on every run):
+Brier score **0.1928**; decile table (predicted vs observed launch rate):
+
+| Decile | Predicted | Observed | n |
+|---|---|---|---|
+| 1 | 0.215 | 0.152 | 46 |
+| 2 | 0.324 | 0.283 | 46 |
+| 3 | 0.385 | 0.370 | 46 |
+| 4 | 0.430 | 0.348 | 46 |
+| 5 | 0.484 | 0.565 | 46 |
+| 6 | 0.546 | 0.609 | 46 |
+| 7 | 0.638 | 0.609 | 46 |
+| 8 | 0.741 | 0.804 | 46 |
+| 9 | 0.846 | 0.870 | 46 |
+| 10 | 0.948 | 0.872 | 39 |
+
+The odds are well calibrated through the middle deciles and slightly
+over-confident at the top — the board shows the point estimate and the
+bootstrap interval, not a promise.
 
 The cell table from radar-3 is kept below as the diagnostic the logistic
 model replaced — it is what the shrinkage prior was, and it shows why a
@@ -195,8 +229,7 @@ rate actually used as the age model's odds and as the cells' prior, not
 the raw in-sample rate. The rate rises with age — older significant
 protocols usually have a token — which matches the pattern in the
 sealed-snapshot entries. Unknown listing dates fall back to the global
-rate. The detail view names the cell behind each row's odds (for example,
-21/40).
+rate. The detail view now names the logistic2 drivers behind each row's odds instead of a cell.
 
 ## Growth factor
 
@@ -259,9 +292,12 @@ would wrongly list Aave, Morpho and Ethena as pre-token.
 | Check | Result |
 |---|---|
 | Size curve vs flat median, 5-fold CV RMSE on 94 peers (log10 points) | **0.623 vs 0.690** — the curve wins, so it is the prior |
-| Launch odds, 5-fold CV AUC on the 453-protocol cohort | age-only 0.721, cell k=10 **0.738**, cell k=25 0.736 — cell k=10 selected |
+| Size curve, walk-forward (fit before cutoff, test after) | 2024-01-01: **0.559 vs 0.676** flat (30 train / 41 test); 2025-01-01: **0.582 vs 0.725** flat (42 train / 29 test) — the curve generalises across time |
+| Launch odds, 5-fold CV AUC on the 453-protocol cohort | age-only 0.721, cell k=10 0.738, cell k=25 0.736, logistic 0.777, **logistic2 0.781**, logistic3 0.781 — logistic2 selected (first-maximum tie-break) |
+| Launch odds, out-of-fold calibration | Brier **0.1928**; decile table in the odds section above |
 | Bootstrap | 200 resamples, seed 20261114, deterministic |
-| Independent recompute | a separate Python recompute matches all 214 rows exactly (multiple, implied, odds, expected) and the CV numbers |
+| Farm economics | median active hours 3.08, median net $1.1M per active hour, **214/214 rows beat the 4.13% T-bill hurdle** (break-even odds ≤ 0.01%) — the hurdle is never binding; what differs is net value per hour of work |
+| Independent recompute | a separate Python recompute matches all 214 rows exactly (multiple, implied, odds, expected, and every farm-economics field), the six CV AUCs, the walk-forward RMSEs, the Brier score, the decile table and the eight logistic2 weights |
 
 ## Farm plans
 
@@ -291,11 +327,40 @@ finding is that cost is never the binding constraint; time and launch odds
 are. No step names a specific points program or airdrop — the plan is a
 template filled from the row's own record.
 
+### Farm economics — vs the risk-free alternative
+
+The same capital parked in 3-month U.S. Treasury bills earns 4.13% p.a.
+(2026-11-13, Federal Reserve H.15 / FRED TB3MS; November 2026 monthly
+average 4.12%). Every row carries the farm's economics against that
+alternative, computed from the plan's own fields — no new data:
+
+- **Active hours**: the plan steps' own time fields (5 + 30 + 20 min,
+  10 min/week × 4 weeks, 10 min, 10 min/week over the hold; the hold
+  itself is waiting, not work). Values on this board: 2.42 / 2.75 / 3.08
+  hours by hold length.
+- **T-bill hurdle**: capital × 4.13% × hold years (30 days 0.082y,
+  30–60 days 0.123y, 60 days 0.164y).
+- **Break-even launch odds**: (total plan cost + hurdle) / (implied ×
+  growth) — the odds below which farming loses to T-bills.
+- **Expected net value per active hour**: (expected − total cost) /
+  active hours. Board median $1.1M/hour.
+- **Expected value per $1 of capital**: expected / capital (pro-rata;
+  a points-based allocation would differ and is not modelled here).
+- **Beats T-bills**: 214/214 rows. The honest finding is the hurdle is
+  never binding on this board — break-even odds are ≤ 0.01% everywhere —
+  so the comparison that actually separates rows is net value per hour
+  of work, and the board says so instead of pretending the hurdle
+  discriminates.
+
 ## Determinism
 
 Given the same input file, two runs produce byte-identical output. Ages are
-computed against the `--as-of` date at noon UTC (default: the input file's
-modification date), never against the wall clock. No randomness anywhere.
+computed against the `--as-of` date at noon UTC (default: the snapshot's
+own `as_of` field when it carries one, else the input file's modification
+date), never against the wall clock. The sealed snapshot's file mtime is
+the Unix epoch on disk, so the `as_of` default matters: before radar-5 the
+fallback zeroed every protocol age (all bucket odds 0.543, age AUC 0.5).
+No randomness anywhere.
 
 ## Honest limits
 
@@ -306,7 +371,7 @@ modification date), never against the wall clock. No randomness anywhere.
 - The shipped board uses the kit's sealed snapshot (2026-11-14), not the
   live pull. A live pull on 2026-12-09 (9,209 protocols, 350 rows) was the
   development stand-in before the kit was available; the sealed board has
-  214 rows, $6.71B implied / $3.28B expected.
+  214 rows, $6.71B implied / $3.51B expected.
 - The sealed snapshot's ten fields rename three live names (`tvl_usd`,
   `mcap_usd`, `listed_at`); they are mapped on load, so the grader's run on
   the sealed input scores identically.

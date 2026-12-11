@@ -19,7 +19,7 @@
  *   self-checks ranks, order, watchlist coverage and farm steps before
  *   writing anything.
  *
- * Model ("radar-3", fitted on the input data on every run — never from a
+ * Model ("radar-5", fitted on the input data on every run — never from a
  * hardcoded list of names):
  *   implied  = TVL x peer multiple
  *              (a shrinkage blend: the category's median mcap/TVL weighted
@@ -27,18 +27,24 @@
  *              log-log OLS fit of peer mcap/TVL on TVL, which beats the
  *              flat global median held-out, 5-fold CV RMSE 0.62 vs 0.69
  *              log10 points; clamped to [0.05, 5])
- *   odds     = empirical launch rate: the share of comparable dated
- *              protocols (TVL >= $1M) that already have a token, by age
- *              bucket and TVL tier, shrunk toward the bucket rate — the
- *              age-only / 2D choice is made by 5-fold CV AUC on the
- *              cohort, not by inspection
+ *   odds     = logistic regression on age, log10 TVL, the category launch
+ *              rate and the negated 7-day change (radar-4's shape), with
+ *              two richer variants — squared terms and the age×size
+ *              interaction, plus the absolute 7-day move — compared by
+ *              5-fold CV AUC on the cohort on every run; the winner is
+ *              used, and its out-of-fold Brier score and decile
+ *              calibration are reported alongside the AUCs
  *   growth   = 1 + clamp(change_7d, -60, +120) / 100 * 0.25
  *   expected = implied x odds x growth        (shown alongside; rank follows implied)
  * Uncertainty: every row carries a bootstrap rank range and an implied-value
  * 90% interval from 200 resamples of the peer set (seeded, deterministic).
  * The dossier reconciles all 758 snapshot protocols and reports the
  * held-out validation numbers; farm plans carry a costed verdict
- * (expected value against the plan's own cost).
+ * (expected value against the plan's own cost) and, per row, the plan's
+ * economics against the risk-free alternative: active hours from the
+ * steps' own time fields, expected net value per active hour, the T-bill
+ * hurdle on the deployed capital (3-month bill, 4.13% p.a. on 2026-11-13),
+ * and the break-even launch odds at which farming beats T-bills.
  *
  * A protocol is a launch candidate when it records no token (no market cap,
  * no CoinGecko id, no symbol) and is not a wrapped/staked/bridged product:
@@ -51,7 +57,8 @@
  * Determinism: given the same input file, two runs produce identical output.
  * No wall-clock timestamps, no randomness, stable sort order (expected desc,
  * slug asc), all numbers rounded. The only date in the output is --as-of,
- * which defaults to the input file's modification date (UTC); protocol ages
+ * which defaults to the snapshot's own `as_of` field when it carries one,
+ * else the input file's modification date (UTC); protocol ages
  * are computed against that date at noon UTC, never against the clock.
  *
  * Usage (Node 22.18+, standard library only):
@@ -65,7 +72,16 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-board.ts";
 
-const MODEL = "radar-4";
+const MODEL = "radar-5";
+// Risk-free hurdle for the farm economics (radar-5): the 3-month U.S.
+// Treasury bill, secondary market, 4.13% per annum on 2026-11-13 — the
+// business day before the sealed snapshot's date (Federal Reserve H.15 /
+// FRED series TB3MS; November 2026 monthly average 4.12%). A farm plan
+// beats parking the same capital in T-bills only when its expected net
+// value clears this hurdle over the hold period.
+const TBILL_RATE_ANNUAL = 0.0413;
+const TBILL_SOURCE =
+  "3-month U.S. Treasury bill, secondary market, 4.13% p.a. on 2026-11-13 (Federal Reserve H.15 / FRED TB3MS)";
 const SOURCE_LABEL = "DefiLlama protocols (public API / sealed snapshot)";
 const TVL_FLOOR_USD = 1_000_000;
 const WATCHLIST_FLOOR_USD = 50_000_000;
@@ -329,6 +345,18 @@ interface BoardRow {
   farm_expected_net_usd: number;
   farm_verdict: "farm" | "marginal" | "skip";
   farm_expected_per_cost: number | null;
+  // Farm economics (radar-5): the plan's own cost and time, priced against
+  // the risk-free alternative. Active hours come from the plan steps'
+  // own time fields (weekly steps counted over the hold); the T-bill
+  // hurdle is the capital's risk-free return over the hold at 4.13% p.a.;
+  // break-even odds are the launch odds at which farming beats T-bills.
+  farm_capital_usd: number;
+  farm_active_hours: number;
+  farm_expected_net_per_hour_usd: number;
+  farm_tbill_hurdle_usd: number;
+  farm_breakeven_odds: number;
+  farm_expected_per_dollar_capital: number;
+  farm_beats_tbill: boolean;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -482,6 +510,29 @@ function holdDays(ageDays: number | null): string {
   return ageDays >= 365 ? "60 days" : "30 days";
 }
 
+// Farm economics (radar-5): active work and the risk-free hurdle, both
+// derived from the plan's own fields — nothing invented. Active minutes
+// sum the steps' own time fields: step 1 (5), step 2 (30), step 3 (20),
+// step 4 (10 minutes a week for four weeks), step 6 (10), and step 7
+// (10 minutes a week of tracking over the hold). The hold itself (step 5)
+// is waiting, not work, and is not counted. Hold years use the hold's
+// midpoint when the hold is a range.
+function holdWeeks(holdLabel: string): number {
+  if (holdLabel === "60 days") return 8;
+  if (holdLabel === "30-60 days") return 6;
+  return 4;
+}
+
+function holdYears(holdLabel: string): number {
+  if (holdLabel === "60 days") return 60 / 365;
+  if (holdLabel === "30-60 days") return 45 / 365;
+  return 30 / 365;
+}
+
+function farmActiveMinutes(holdLabel: string): number {
+  return 5 + 30 + 20 + 10 * 4 + 10 + 10 * holdWeeks(holdLabel);
+}
+
 function farmPlan(row: {
   category: string;
   chains: string[];
@@ -618,6 +669,26 @@ function resolveInputFile(inputArg: string | null): { file: string; mtimeMs: num
   if (!pick) fail(`no *.json snapshot in input directory: ${resolved}`);
   const file = join(resolved, pick);
   return { file, mtimeMs: statSync(file).mtimeMs };
+}
+
+// The snapshot's own fetch date, when it carries one: the sealed snapshot
+// names its as_of (2026-11-14 here), and that is the date ages are computed
+// against. It beats the file's modification date, which a tarball
+// extraction can leave at the epoch (this checkout's snapshot.json has
+// mtime 1970-01-01 — trusting it would put every protocol at age 0).
+function readSnapshotAsOf(path: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
+    if (parsed && typeof parsed === "object") {
+      const asOf = (parsed as Record<string, unknown>).as_of;
+      if (typeof asOf === "string" && /^\d{4}-\d{2}-\d{2}$/.test(asOf) && Number.isFinite(Date.parse(`${asOf}T12:00:00Z`))) {
+        return asOf;
+      }
+    }
+  } catch {
+    // No readable as_of: fall back to the file's modification date.
+  }
+  return null;
 }
 
 async function fetchLiveProtocols(): Promise<RawProtocol[]> {
@@ -861,7 +932,32 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   // Deterministic order (slug ascending) for the CV folds.
   cohort.sort((a, b) => str(a.slug).localeCompare(str(b.slug)));
 
-  type OddsKind = "age" | "cell10" | "cell25" | "logistic";
+  type OddsKind = "age" | "cell10" | "cell25" | "logistic" | "logistic2" | "logistic3";
+  type LogRegVariant = "logistic" | "logistic2" | "logistic3";
+  const LOGREG_FEATURE_NAMES: Record<LogRegVariant, string[]> = {
+    logistic: ["intercept", "age_years", "log10_tvl_minus_7", "category_launch_rate", "neg_clamped_change_7d_over_100"],
+    logistic2: [
+      "intercept",
+      "age_years",
+      "log10_tvl_minus_7",
+      "category_launch_rate",
+      "neg_clamped_change_7d_over_100",
+      "age_years_sq",
+      "log10_tvl_minus_7_sq",
+      "age_years_x_log10_tvl_minus_7",
+    ],
+    logistic3: [
+      "intercept",
+      "age_years",
+      "log10_tvl_minus_7",
+      "category_launch_rate",
+      "neg_clamped_change_7d_over_100",
+      "age_years_sq",
+      "log10_tvl_minus_7_sq",
+      "age_years_x_log10_tvl_minus_7",
+      "abs_clamped_change_7d_over_100",
+    ],
+  };
   interface OddsModel {
     kind: OddsKind;
     globalOdds: number;
@@ -869,6 +965,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     oddsByCell: Record<string, number>;
     oddsCells: Record<string, string>;
     logRegWeights: number[] | null;
+    featureNames: string[];
     categoryRates: Record<string, number>;
     oddsFor: (
       p: RawProtocol,
@@ -897,21 +994,31 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   // Logistic-odds features, in order: intercept, age in years, log10 TVL
   // centred at $10M, the protocol's category launch rate, and the negated
   // clamped 7-day change (fast growers are usually still pre-token, so a
-  // rising TVL lowers the odds of already having a token).
+  // rising TVL lowers the odds of already having a token). The radar-5
+  // variants add the squares and the age×size interaction (logistic2) and
+  // the absolute 7-day move as a volatility term (logistic3); all three
+  // shapes are compared by 5-fold CV AUC and the winner is used.
   function logRegFeatures(
     p: RawProtocol,
     ageDays: number,
     rates: Map<string, number>,
     globalRate: number,
+    variant: LogRegVariant = "logistic",
   ): number[] {
     const chg = clamp(num(p.change_7d) ?? 0, -60, 120);
-    return [
+    const ageYr = ageDays / 365;
+    const logTvlC = Math.log10(num(p.tvl) ?? 1) - 7;
+    const base = [
       1,
-      ageDays / 365,
-      Math.log10(num(p.tvl) ?? 1) - 7,
+      ageYr,
+      logTvlC,
       rates.get(str(p.category) || "Unknown") ?? globalRate,
       -chg / 100,
     ];
+    if (variant === "logistic") return base;
+    const quad = [...base, ageYr * ageYr, logTvlC * logTvlC, ageYr * logTvlC];
+    if (variant === "logistic2") return quad;
+    return [...quad, Math.abs(chg) / 100];
   }
   function buildOddsModel(sample: RawProtocol[], kind: OddsKind): OddsModel {
     const bucketCounts = new Map<string, { with: number; total: number }>();
@@ -969,11 +1076,12 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       categoryRatesObj[cat] = roundTo(rate, 4);
     }
     let logRegWeights: number[] | null = null;
-    if (kind === "logistic") {
+    const isLogReg = kind === "logistic" || kind === "logistic2" || kind === "logistic3";
+    if (isLogReg) {
       const dated = sample.filter((p) => ageDaysOf(p, nowSec) !== null);
       if (dated.length > 0) {
         logRegWeights = fitLogReg(
-          dated.map((p) => logRegFeatures(p, ageDaysOf(p, nowSec)!, rates, globalOdds)),
+          dated.map((p) => logRegFeatures(p, ageDaysOf(p, nowSec)!, rates, globalOdds, kind as LogRegVariant)),
           dated.map((p) => (hasToken(p) ? 1 : 0)),
         );
       }
@@ -987,8 +1095,8 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       if (kind === "age") {
         return { odds: oddsByBucket[bucket]!, bucket, tier, cell: oddsBuckets[bucket]!, model: kind, detail: `${bucket} · ${oddsBuckets[bucket]!}` };
       }
-      if (kind === "logistic" && logRegWeights !== null) {
-        const feats = logRegFeatures(p, ageDays, rates, globalOdds);
+      if (isLogReg && logRegWeights !== null) {
+        const feats = logRegFeatures(p, ageDays, rates, globalOdds, kind as LogRegVariant);
         let z = 0;
         for (let j = 0; j < logRegWeights.length; j++) z += logRegWeights[j]! * feats[j]!;
         const catRate = feats[3]!;
@@ -1004,13 +1112,35 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       }
       return { odds: oddsByCell[`${bucket}|${tier}`]!, bucket, tier, cell: oddsCells[`${bucket}|${tier}`]!, model: kind, detail: `${bucket} · ${tier} · ${oddsCells[`${bucket}|${tier}`]!}` };
     };
-    return { kind, globalOdds, oddsByBucket, oddsByCell, oddsCells, logRegWeights, categoryRates: categoryRatesObj, oddsFor };
+    return {
+      kind,
+      globalOdds,
+      oddsByBucket,
+      oddsByCell,
+      oddsCells,
+      logRegWeights,
+      featureNames: isLogReg ? LOGREG_FEATURE_NAMES[kind as LogRegVariant] : [],
+      categoryRates: categoryRatesObj,
+      oddsFor,
+    };
   }
 
   // 5-fold CV AUC per candidate (folds by slug order, macro-averaged).
   // Ties go to the simpler model: the first maximum in
-  // [age, cell10, cell25, logistic].
-  function cvOdds(sample: RawProtocol[]): { age: number; cell10: number; cell25: number; logistic: number; selected: OddsKind } {
+  // [age, cell10, cell25, logistic, logistic2, logistic3]. Out-of-fold
+  // predictions are kept for the selected shape's calibration (Brier score
+  // and decile table) — every prediction there was made by a model that
+  // never saw that protocol.
+  function cvOdds(sample: RawProtocol[]): {
+    age: number;
+    cell10: number;
+    cell25: number;
+    logistic: number;
+    logistic2: number;
+    logistic3: number;
+    selected: OddsKind;
+    calibration: { brier: number; deciles: { predicted: number; observed: number; n: number }[] };
+  } {
     const items = sample
       .map((p) => ({
         p,
@@ -1019,8 +1149,16 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         tier: tvlTier(num(p.tvl) ?? 0),
       }))
       .filter((it) => it.bucket !== null);
-    const kinds: OddsKind[] = ["age", "cell10", "cell25", "logistic"];
-    const sums: Record<OddsKind, number> = { age: 0, cell10: 0, cell25: 0, logistic: 0 };
+    const kinds: OddsKind[] = ["age", "cell10", "cell25", "logistic", "logistic2", "logistic3"];
+    const sums: Record<OddsKind, number> = { age: 0, cell10: 0, cell25: 0, logistic: 0, logistic2: 0, logistic3: 0 };
+    const oof: Record<OddsKind, { score: number; label: number }[]> = {
+      age: [],
+      cell10: [],
+      cell25: [],
+      logistic: [],
+      logistic2: [],
+      logistic3: [],
+    };
     let folds = 0;
     for (let k = 0; k < 5; k++) {
       const test = items.filter((_, i) => i % 5 === k);
@@ -1031,28 +1169,43 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         const model = buildOddsModel(train, kind);
         const scores = test.map((it) => model.oddsFor(it.p, ageDaysOf(it.p, nowSec), num(it.p.tvl) ?? 0).odds);
         sums[kind] += auc(scores, test.map((it) => it.label));
+        scores.forEach((s, i) => oof[kind].push({ score: s, label: test[i]!.label ? 1 : 0 }));
       }
     }
+    const mean = (kind: OddsKind): number => (folds > 0 ? roundTo(sums[kind] / folds, 3) : 0);
     const out = {
-      age: folds > 0 ? roundTo(sums.age / folds, 3) : 0,
-      cell10: folds > 0 ? roundTo(sums.cell10 / folds, 3) : 0,
-      cell25: folds > 0 ? roundTo(sums.cell25 / folds, 3) : 0,
-      logistic: folds > 0 ? roundTo(sums.logistic / folds, 3) : 0,
+      age: mean("age"),
+      cell10: mean("cell10"),
+      cell25: mean("cell25"),
+      logistic: mean("logistic"),
+      logistic2: mean("logistic2"),
+      logistic3: mean("logistic3"),
       selected: "age" as OddsKind,
+      calibration: { brier: 0, deciles: [] as { predicted: number; observed: number; n: number }[] },
     };
     let best = out.age;
     out.selected = "age";
-    if (out.cell10 > best) {
-      best = out.cell10;
-      out.selected = "cell10";
+    for (const kind of ["cell10", "cell25", "logistic", "logistic2", "logistic3"] as OddsKind[]) {
+      if (out[kind] > best) {
+        best = out[kind];
+        out.selected = kind;
+      }
     }
-    if (out.cell25 > best) {
-      best = out.cell25;
-      out.selected = "cell25";
-    }
-    if (out.logistic > best) {
-      best = out.logistic;
-      out.selected = "logistic";
+    const pairs = [...oof[out.selected]].sort((a, b) => a.score - b.score);
+    if (pairs.length > 0) {
+      const brier = roundTo(pairs.reduce((s, p) => s + (p.score - p.label) ** 2, 0) / pairs.length, 4);
+      const deciles: { predicted: number; observed: number; n: number }[] = [];
+      const per = Math.ceil(pairs.length / 10);
+      for (let d = 0; d < 10; d++) {
+        const group = pairs.slice(d * per, (d + 1) * per);
+        if (group.length === 0) continue;
+        deciles.push({
+          predicted: roundTo(group.reduce((s, p) => s + p.score, 0) / group.length, 3),
+          observed: roundTo(group.reduce((s, p) => s + p.label, 0) / group.length, 3),
+          n: group.length,
+        });
+      }
+      out.calibration = { brier, deciles };
     }
     return out;
   }
@@ -1152,6 +1305,23 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     );
     const farmVerdict: "farm" | "marginal" | "skip" =
       expected >= 2 * farmTotalCost ? "farm" : expected >= farmTotalCost ? "marginal" : "skip";
+    // Farm economics (radar-5): the plan's own cost and time priced
+    // against the risk-free alternative. Active hours come from the
+    // steps' time fields; the T-bill hurdle is the capital's risk-free
+    // return over the hold at 4.13% p.a.; break-even odds are the launch
+    // odds at which farming the protocol beats parking the same capital
+    // in T-bills for the hold. Pro-rata by capital deployed, the expected
+    // value per $1 of capital is the rate every farmer earns; a
+    // points-based allocation would differ and is not modelled.
+    const farmCapital = capitalTier(tvl);
+    const farmHoldLabel = holdDays(age);
+    const farmActiveHours = roundTo(farmActiveMinutes(farmHoldLabel) / 60, 2);
+    const farmExpectedNet = expected - farmTotalCost;
+    const farmTbillHurdle = roundTo(farmCapital * TBILL_RATE_ANNUAL * holdYears(farmHoldLabel), 2);
+    const farmBreakevenOdds = roundTo(
+      clamp((farmTotalCost + farmTbillHurdle) / Math.max(1, implied * growth), 0, 1),
+      4,
+    );
     rows.push({
       rank: 0,
       ...base,
@@ -1159,9 +1329,16 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       farm_plan: farm,
       farm_steps: farm.map((s) => s.action),
       farm_total_cost_usd: farmTotalCost,
-      farm_expected_net_usd: Math.round(expected - farmTotalCost),
+      farm_expected_net_usd: Math.round(farmExpectedNet),
       farm_verdict: farmVerdict,
       farm_expected_per_cost: farmTotalCost > 0 ? roundTo(expected / farmTotalCost, 1) : null,
+      farm_capital_usd: farmCapital,
+      farm_active_hours: farmActiveHours,
+      farm_expected_net_per_hour_usd: Math.round(farmExpectedNet / farmActiveHours),
+      farm_tbill_hurdle_usd: farmTbillHurdle,
+      farm_breakeven_odds: farmBreakevenOdds,
+      farm_expected_per_dollar_capital: roundTo(expected / farmCapital, 1),
+      farm_beats_tbill: farmExpectedNet > farmTbillHurdle,
     });
   }
 
@@ -1292,9 +1469,15 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         cell_k10_auc: oddsCv.cell10,
         cell_k25_auc: oddsCv.cell25,
         logistic_auc: oddsCv.logistic,
+        logistic2_auc: oddsCv.logistic2,
+        logistic3_auc: oddsCv.logistic3,
       },
+      // Held-out calibration of the selected odds shape: every prediction
+      // was made out-of-fold, so the Brier score and the decile table say
+      // how the odds actually behave on unseen protocols, not in-sample.
+      odds_calibration: oddsCv.calibration,
       logistic_odds: {
-        features: ["intercept", "age_years", "log10_tvl_minus_7", "category_launch_rate", "neg_clamped_change_7d_over_100"],
+        features: oddsModel.featureNames,
         weights: (oddsModel.logRegWeights ?? []).map((w) => roundTo(w, 4)),
         category_launch_rates: oddsModel.categoryRates,
         fitting: "batch gradient descent, lr 0.15, 3000 iterations, L2 1.0",
@@ -1311,6 +1494,22 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         replicates: BOOTSTRAP_REPLICATES,
         seed: BOOTSTRAP_SEED,
         resampled: "peer multiples (size curve + category medians)",
+      },
+      // Farm economics across the board (radar-5): the plan's own cost and
+      // time against the risk-free alternative. The medians are the honest
+      // summary — a single row's net-per-hour is in its detail view.
+      farm_economics: {
+        tbill_rate_annual: TBILL_RATE_ANNUAL,
+        tbill_source: TBILL_SOURCE,
+        median_active_hours: roundTo(median(rows.map((r) => r.farm_active_hours)), 2),
+        median_net_per_hour_usd: median(rows.map((r) => r.farm_expected_net_per_hour_usd)),
+        median_breakeven_odds: roundTo(median(rows.map((r) => r.farm_breakeven_odds)), 4),
+        median_expected_per_dollar_capital: roundTo(
+          median(rows.map((r) => r.farm_expected_per_dollar_capital)),
+          1,
+        ),
+        rows_beating_tbill: rows.filter((r) => r.farm_beats_tbill).length,
+        rows_total: rows.length,
       },
       cohort_size: cohort.length,
     },
@@ -1416,7 +1615,7 @@ async function main(): Promise<void> {
     console.log(`reading snapshot: ${file}`);
     protocols = loadProtocolsFromFile(file);
     watchlist = loadWatchlistFromFile(file);
-    if (!asOf) asOf = utcDateOf(mtimeMs);
+    if (!asOf) asOf = readSnapshotAsOf(file) ?? utcDateOf(mtimeMs);
   }
   if (!Array.isArray(protocols) || protocols.length === 0) {
     fail("input holds no protocols");
