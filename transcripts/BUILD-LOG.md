@@ -279,4 +279,16 @@ curve, all by 5-fold CV AUC / RMSE on deterministic slug-order folds.
   integrity strip, while the board is radar-4. They must be retaken with
   a working browser before the next submission if possible; the gate
   check still passes with them.
-- Gate self-checks pass; dossier size (see below).
+- Gate self-checks pass; dossier 835,681 bytes (cap 1.5 MiB).
+- Transcripts bundle: `transcripts-v4.tar.gz`, 3,627,671 bytes, SHA-256
+  `dcf18c774cef8ef95c519ee1d4aaed1a87ed43dacebb6964ab6af441216d9bfc`
+  (14 sessions; notes mention radar-3's 0.937520 score).
+
+**Resubmission 3 outcome (2026-12-11):** submission
+01a262b1-6d86-7129-b34e-1442d7c8a9e9, commit 1bfe6ab, accepted HTTP 202
+at 01:22:04 UTC, checks passed (server-side: all checks pass,
+`thinking_reproduces` 87.5%, entrypoint `main.ts` 1198 authored lines).
+Claim code AF-V8JYT-TWCQ5-2CX2C-PPPEV. The site auto-named this entry
+"Clear Sextant HRKTF" (no --title was passed; earlier entries were
+named "Token Launch Radar"). Dev grade pending at submission time
+(~20 min after acceptance, per radar-3).
