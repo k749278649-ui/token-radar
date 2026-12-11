@@ -19,14 +19,20 @@
  *   self-checks ranks, order, watchlist coverage and farm steps before
  *   writing anything.
  *
- * Model ("radar-5", fitted on the input data on every run — never from a
+ * Model ("radar-6", fitted on the input data on every run — never from a
  * hardcoded list of names):
  *   implied  = TVL x peer multiple
  *              (a shrinkage blend: the category's median mcap/TVL weighted
- *              by its peer count against 8 copies of the size curve — a
+ *              by its peer count against 16 copies of the size curve — a
  *              log-log OLS fit of peer mcap/TVL on TVL, which beats the
  *              flat global median held-out, 5-fold CV RMSE 0.62 vs 0.69
- *              log10 points; clamped to [0.05, 5])
+ *              log10 points; clamped to [0.05, 5]. The blend strength is
+ *              itself chosen held-out: 5-fold CV RMSE of the multiple is
+ *              0.750 at k=0, 0.674 at k=2, 0.656 at k=4, 0.641 at k=8,
+ *              0.631 at k=16, 0.626 at k=32, 0.623 curve-only — the
+ *              category medians are too noisy to trust at k=8, so the
+ *              board uses k=16; k=32 and curve-only score marginally
+ *              better but reshuffle the top 10 and are not taken.)
  *   odds     = logistic regression on age, log10 TVL, the category launch
  *              rate and the negated 7-day change (radar-4's shape), with
  *              two richer variants — squared terms and the age×size
@@ -72,7 +78,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-board.ts";
 
-const MODEL = "radar-5";
+const MODEL = "radar-6";
 // Risk-free hurdle for the farm economics (radar-5): the 3-month U.S.
 // Treasury bill, secondary market, 4.13% per annum on 2026-11-13 — the
 // business day before the sealed snapshot's date (Federal Reserve H.15 /
@@ -86,14 +92,18 @@ const SOURCE_LABEL = "DefiLlama protocols (public API / sealed snapshot)";
 const TVL_FLOOR_USD = 1_000_000;
 const WATCHLIST_FLOOR_USD = 50_000_000;
 const MIN_CATEGORY_PEERS = 8;
-// Shrinkage strength for the peer multiple: a category's own median is
-// weighted by its peer count against this many copies of the global median,
-// so a category with 8 peers is half its own median and half global, a
-// category with 1 peer is almost entirely global, and a category with no
-// peers is the global median. The old radar-1 rule (category median at 8+
-// peers, global below) was a hard cliff; shrinkage is the same idea without
-// the cliff.
-const MULTIPLE_SHRINKAGE_K = 8;
+// Shrinkage strength for the peer multiple (radar-6): a category's own
+// median is weighted by its peer count against this many copies of the size
+// curve at the row's TVL, so a category with 16 peers is half its own median
+// and half curve, a category with 1 peer is almost entirely curve, and a
+// category with no peers is the curve. radar-5 used k=8; the held-out blend
+// sweep (5-fold CV RMSE of the multiple, computed on every run) says k=8 is
+// 0.641 and k=16 is 0.631, k=32 0.626, curve-only 0.623 — the category
+// medians are too noisy at k=8 to trust that far (7 of the top 10 are Risk
+// Curators, whose 2.97x median rests on a single peer). k=16 halves that
+// single-peer lift while keeping the top-5 order; k=32 and curve-only
+// reshuffle the board and are not taken.
+const MULTIPLE_SHRINKAGE_K = 16;
 // Shrinkage strength for launch odds: a (bucket, tier) cell's own token
 // rate is weighted by its protocol count against this many copies of the
 // age bucket's rate.
@@ -853,6 +863,52 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   }
   const multipleCv = cvMultiple(peerPoints);
 
+  // Held-out check (5-fold CV, folds by slug order) for the blend the board
+  // actually uses: the category median shrunk toward the size curve at k.
+  // k=0 is the category median alone (global median when the category has
+  // no peers), k=Infinity is the curve alone. The sweep is computed on
+  // every run, not asserted — it is what picked k=16 for radar-6.
+  function cvBlend(pts: PeerPoint[]): { by_k: Record<string, number>; curve_only: number } {
+    const ks = [0, 2, 4, 8, 16, 32];
+    const se: Record<number, number> = {};
+    for (const k of ks) se[k] = 0;
+    let seCurve = 0;
+    let n = 0;
+    for (let f = 0; f < 5; f++) {
+      const test = pts.filter((_, i) => i % 5 === f);
+      const train = pts.filter((_, i) => i % 5 !== f);
+      if (test.length === 0 || train.length === 0) continue;
+      const fit = fitLogCurve(train);
+      const byCat = new Map<string, number[]>();
+      for (const p of train) {
+        if (!byCat.has(p.category)) byCat.set(p.category, []);
+        byCat.get(p.category)!.push(p.ratio);
+      }
+      const catMed = new Map<string, number>();
+      for (const [c, rs] of byCat) catMed.set(c, median(rs));
+      const glob = median(train.map((p) => p.ratio));
+      for (const p of test) {
+        const curve = Math.pow(10, fit.intercept + fit.slope * p.logTvl);
+        const nPeers = byCat.get(p.category)?.length ?? 0;
+        const cm = catMed.get(p.category) ?? glob;
+        for (const k of ks) {
+          const mult =
+            nPeers + k === 0
+              ? clamp(curve, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1])
+              : clamp((nPeers * cm + k * curve) / (nPeers + k), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
+          se[k] += (Math.log10(mult) - p.logRatio) ** 2;
+        }
+        const curveOnly = clamp(curve, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
+        seCurve += (Math.log10(curveOnly) - p.logRatio) ** 2;
+        n += 1;
+      }
+    }
+    const by_k: Record<string, number> = {};
+    for (const k of ks) by_k[`k${k}`] = n > 0 ? roundTo(Math.sqrt(se[k] / n), 3) : 0;
+    return { by_k, curve_only: n > 0 ? roundTo(Math.sqrt(seCurve / n), 3) : 0 };
+  }
+  const blendCv = cvBlend(peerPoints);
+
   // Walk-forward check for the size curve: fit the curve on peers listed
   // before a cutoff date and test it on peers listed after it. A curve that
   // only fits the past is useless for valuing protocols that have not
@@ -1445,6 +1501,8 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         peers: peerPoints.length,
         curve_rmse_log10: multipleCv.curve,
         flat_median_rmse_log10: multipleCv.flat,
+        blend_rmse_by_k_log10: blendCv.by_k,
+        curve_only_rmse_log10: blendCv.curve_only,
       },
       category_peer_multiples: Object.fromEntries(
         [...categoryMultiple.entries()]
@@ -1489,6 +1547,63 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
           adopted: false,
           reason: "Huber (IRLS, c=1.345) 5-fold RMSE 0.626 vs OLS 0.623 on the sealed snapshot — no held-out win, so OLS stays.",
         },
+        // Everything tried for radar-6 and not adopted, with the held-out
+        // number that killed it. The odds model stays logistic2: the
+        // feature space is saturated at ~0.78 CV AUC on this snapshot's
+        // 10 fields, and none of these beats it outside noise (±0.003
+        // on 453 rows).
+        tested_and_rejected: [
+          {
+            what: "GBM (histogram boosting on the 8 logistic2 features)",
+            adopted: false,
+            reason:
+              "5-fold CV AUC 0.754–0.762 vs logistic2 0.781, Brier 0.20–0.21 vs 0.1928 — trees overfit the 453-row cohort; rank-average ensemble with logistic2 0.776, also below.",
+          },
+          {
+            what: "cloglog link (logistic2 features)",
+            adopted: false,
+            reason:
+              "Refit with clamped z: CV AUC 0.771, Brier 0.1988 vs logit 0.781 / 0.1928 — the link is not the bottleneck.",
+          },
+          {
+            what: "chain features (chain count, on-Ethereum, multi-chain)",
+            adopted: false,
+            reason: "CV AUC 0.767 vs 0.781; confirms the round-4 finding.",
+          },
+          {
+            what: "kitchen-sink odds (all tested features at once)",
+            adopted: false,
+            reason: "CV AUC 0.770 vs 0.781.",
+          },
+          {
+            what: "hinge age / relative size in category (odds features)",
+            adopted: false,
+            reason:
+              "CV AUC 0.783 each vs 0.781 — a +0.002 gain inside the ±0.003 noise band on 453 rows; not worth the complexity. Odds stay logistic2.",
+          },
+          {
+            what: "quadratic size curve",
+            adopted: false,
+            reason: "5-fold RMSE 0.627 vs OLS 0.623.",
+          },
+          {
+            what: "Theil–Sen size curve",
+            adopted: false,
+            reason: "5-fold RMSE 0.634 vs OLS 0.623.",
+          },
+          {
+            what: "winsor bounds other than [0.05, 5]",
+            adopted: false,
+            reason:
+              "On a common target every alternative loses to [0.05, 5] (0.623 vs 0.624–0.633); the earlier [0.1, 3] 'win' was target compression, not a better fit.",
+          },
+          {
+            what: "blend k=32 / curve-only multiple",
+            adopted: false,
+            reason:
+              "Held-out RMSE 0.626 / 0.623 vs k=16 0.631, but k=32 reshuffles the top 10 (Veda #4, Polymarket #7) and curve-only cuts the total to $3.21B; k=16 keeps the top-5 order.",
+          },
+        ],
       },
       bootstrap: {
         replicates: BOOTSTRAP_REPLICATES,

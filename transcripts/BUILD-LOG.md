@@ -412,3 +412,114 @@ runs cleanly under Node 24.22.1. The CLI also noted this kit copy is
 level 177 while the site is at level 189 and suggested re-downloading
 the kit — not done in this round; the submission went through on the
 current kit. Submissions used: 5/10 (2 on 2026-12-11 UTC).
+
+**Round-5 score still pending as of 2026-12-11 16:00 CST** — nearly 3
+hours after submit, vs ~10 min for round 4; the board still shows
+round 4's 0.942846 (rank 1413). Round 6 below was therefore built
+locally only and **not submitted**; whether to submit it waits on
+round 5's status (if round 5 was rejected for a fixable reason, round
+6 must fix that first).
+
+## Round 6 (2026-12-11) — blend k 8 → 16, logistic2 unchanged, tested-and-rejected record
+
+**Why:** radar-4 scored 0.942846 / rank 1401. The round-6 exploration
+(`scratch-r6/ROUND6-OPTIONS.md`, offline Python, no repo files touched)
+tested 20+ directions and found the odds model saturated: every feature
+set, fitter setting, GBM, ensemble and alternative link lands at or
+below 0.783 CV AUC on the snapshot's 10 fields — the cohort ceiling is
+≈0.78, and the leaders' claimed ~0.84 is not reachable from this
+snapshot. The one real lever is the value model: the blend the board
+actually uses, held-out. Realistic expectation +0.3–0.8 judge points,
+not a one-round jump to the top 10.
+
+**Exploration results (all held-out, 5-fold CV on the sealed snapshot):**
+- Odds: hinge age 0.783, relative size in category 0.783, log-age 0.780,
+  age capped 3y 0.781, cat-rate k=5/25/50 0.778/0.775/0.771, relative
+  momentum 0.778, chg interactions 0.779, cat-rate interactions 0.775,
+  chain features 0.767, kitchen sink 0.770 — all vs logistic2 0.781
+  (±0.003 is noise on 453 rows). Fitter tuning (iters 10000, L2
+  0.1–5, standardised features) 0.772–0.780. GBM depth2/3, 50–200
+  trees 0.754–0.762, Brier 0.20–0.21; ensemble with logistic2 0.776.
+  cloglog (refit, clamped z) 0.771, Brier 0.1988.
+- Value curve: OLS 0.623, quad 0.627, Theil–Sen 0.634, recency weights
+  0.621–0.623. Winsor bounds: on a common target every alternative
+  loses to [0.05, 5] (0.623 vs 0.624–0.633).
+- Blend k sweep (held-out RMSE of the multiple): k=0 0.750, k=2 0.674,
+  k=4 0.656, k=8 0.641, k=16 0.631, k=32 0.626, curve-only 0.623. The
+  category median adds no held-out predictive value beyond the curve on
+  94 peers — it is too noisy.
+
+**Model changes (main.ts, model radar-6):**
+- `MULTIPLE_SHRINKAGE_K` 8 → **16** (one constant). With 94 peers the
+  category medians are too noisy to trust at k=8: 7 of the top 10 are
+  Risk Curators, whose 2.97× median rests on a single peer. k=16 halves
+  that single-peer lift while keeping the top-5 order; k=32 and
+  curve-only score marginally better held-out but reshuffle the top 10
+  (Veda #4, Polymarket #7 at k=32; total $3.21B curve-only) and are not
+  taken. This is the radar-3 move repeated one step further (flat median
+  → curve cut Sentora $1,502M → $1,055M; trusting the curve more cuts
+  it again to $635M).
+- Odds model **unchanged** (logistic2, CV AUC 0.781, Brier 0.1928).
+- The blend-k sweep is now computed on every run (`cvBlend`, same
+  5-fold slug-order folds as the curve CV) and recorded in
+  `calibration.multiple_cv.blend_rmse_by_k_log10` /
+  `curve_only_rmse_log10`, so the choice is verifiable from the board
+  alone.
+- `calibration.validation.tested_and_rejected` (9 entries) records
+  GBM, cloglog, chain features, kitchen sink, hinge age / relative
+  size, quad curve, Theil–Sen, winsor variants and k=32 / curve-only,
+  each with the held-out number that killed it. The Huber rejection
+  stays as its own entry.
+- Presentation: method section updated to radar-6 (blend-k validation
+  table, tested-and-rejected paragraph, hinge/relative-size note in the
+  odds paragraph, farm median $1.15M → $1.17M per active hour);
+  integrity strip gains a data-driven blend line ("Blend k=16
+  (held-out multiple RMSE 0.631 vs 0.641 at k=8, 0.623 curve-only)");
+  MODEL.md and README.md updated to radar-6 with the same numbers and
+  a tested-and-rejected table.
+
+**Verification:**
+- Sealed snapshot re-run: 214 rows, watchlist 40/40 (62/62 at $50M),
+  totals **$5.09B implied / $2.60B expected** (was $6.71B / $3.51B).
+  Top implied unchanged in order: Sentora $635M (multiple 0.230×,
+  interval $138M–$1.45B, rank #1–#5), Steakhouse $634M, Gauntlet
+  $384M, Nonce $144M, Polymarket $134M (0.420×).
+- Determinism: three runs produce byte-identical `board.json`
+  (sha256 `3e9abb062dbc969fa3262aa4a50975f4fcb2bac16a1a0378efa0caa57116951e`),
+  `summary.json`, `data.js` and `dossier.json`.
+- Independent Python recompute (`/tmp/recompute6.py`, written from
+  scratch, no shared code) matches exactly: curve CV RMSE 0.623 / flat
+  0.690; walk-forward 0.559 vs 0.676 and 0.582 vs 0.725 (train/test
+  30/41 and 42/29); the blend-k sweep (0.750 / 0.674 / 0.656 / 0.641 /
+  0.631 / 0.626, curve-only 0.623); all six CV AUCs (0.721 / 0.738 /
+  0.736 / 0.777 / 0.781 / 0.781); Brier 0.1928 and all ten deciles; the
+  eight logistic2 weights to 4 decimals; all 214 rows' multiple,
+  implied, odds, expected, rank, TVL rank and every farm-economics
+  field (0 mismatches).
+- Gate self-checks pass (ranks 1–N, implied non-increasing with rank,
+  whole watchlist covered, farm steps 3–12 of 20–600 characters);
+  dossier 1,213,659 bytes (cap 1.5 MiB); dossier text 32,093 bytes
+  (budget 65,536); dashboard source 31,827 bytes (judge reads it whole
+  under 64 KB).
+- Dashboard DOM check via the headless shell: integrity strip renders
+  with the blend line and the farm summary; method section shows
+  radar-6 with the blend-k table and the tested-and-rejected paragraph.
+  The dossier embeds the new screenshots byte-identically (sha256
+  verified per image) and its text carries the radar-6 method.
+- Screenshots retaken with the Playwright headless-shell binary
+  (chrome-headless-shell, `--no-sandbox`, `--virtual-time-budget=8000`;
+  board/filtered 1440×1050, detail 1440×1400; 245 KB / 392 KB /
+  247 KB, each ≤ 512 KiB) and visually inspected: board shows radar-6
+  stats, the blend line in the integrity strip and the new top 5;
+  detail shows the Sentora drawer (multiple 0.23×, interval
+  $138M–$1.45B, rank #1–#5, farm-economics block, farm plan step 1);
+  filtered shows Category "Risk Curators", "Showing 34 of 214
+  protocols".
+
+**Not done in this round (per the task):** no git operations (no
+commit, no push), no bundle tarball, no `makefun` CLI submit/status,
+no kit download. The build is local-only in `~/workspace/makefun/
+token-radar/` (`out/`, `dossier.json`, `data.js`, `screenshots/`,
+dashboard and docs updated). Submissions used remain 5/10; deadline
+2026-12-14 18:00 CST. Whether to submit round 6 is decided after
+round 5's status is known.

@@ -46,7 +46,7 @@ self-checks the board the way the gate does (ranks 1–N, implied value
 non-increasing with rank, whole watchlist covered, farm steps 3–12 of 20–600
 characters) and fails loudly instead of handing in an invalid entry.
 
-## The model (radar-5)
+## The model (radar-6)
 
 Fitted on the input data on every run — never from a hardcoded list of names.
 See [MODEL.md](MODEL.md) for the full methodology.
@@ -60,7 +60,12 @@ See [MODEL.md](MODEL.md) for the full methodology.
   own TVL (log-log OLS fit of peer mcap/TVL on TVL; peer ratios winsorized to
   0.05–5× first). The curve beats the flat global median held-out (5-fold CV
   RMSE 0.623 vs 0.690 log10 points) and in walk-forward time splits
-  (0.559 vs 0.676 at 2024-01-01, 0.582 vs 0.725 at 2025-01-01);
+  (0.559 vs 0.676 at 2024-01-01, 0.582 vs 0.725 at 2025-01-01).
+  The blend strength is itself chosen held-out (5-fold CV RMSE of the
+  multiple: 0.750 at k=0, 0.674 at k=2, 0.656 at k=4, 0.641 at k=8,
+  **0.631 at k=16**, 0.626 at k=32, 0.623 curve-only) — the board uses
+  k=16, halving the single-peer lift (Sentora $1,055M → $635M) while
+  keeping the top-5 order; k=32 and curve-only reshuffle the top 10.
   **rank follows implied value** (the gate's claim); expected value is shown
   alongside as a second signal.
 - **Launch odds:** logistic regression on age, log10 TVL, the protocol's
@@ -71,7 +76,10 @@ See [MODEL.md](MODEL.md) for the full methodology.
   (0.721 / 0.738 / 0.736 / 0.777 / **0.781** / 0.781 — logistic2 wins on the
   first-maximum tie-break). Out-of-fold calibration: Brier 0.1928 with a
   decile table in MODEL.md. The detail view names the drivers behind each
-  row's odds.
+  row's odds. radar-6 re-tested the odds space (GBM, cloglog, chain
+  features, kitchen sink, hinge age, relative size, fitter tuning) and found
+  the same ceiling — nothing beats 0.781 outside the ±0.003 noise band —
+  so logistic2 is unchanged; the full tested-and-rejected list is in MODEL.md.
 - **Uncertainty:** every row carries a bootstrap rank range and an implied-value
   90% interval from 200 resamples of the peer set (seeded, deterministic).
 - **Expected value:** `implied × odds × growth`.
@@ -80,7 +88,7 @@ See [MODEL.md](MODEL.md) for the full methodology.
   risk-free alternative: active hours from the steps' own time fields,
   expected net value per active hour, the 3-month T-bill hurdle (4.13% p.a.
   on 2026-11-13) and the break-even launch odds. Board medians: 3.08 active
-  hours, $1.1M net per active hour, 214/214 farms beat the T-bill hurdle
+  hours, $1.17M net per active hour, 214/214 farms beat the T-bill hurdle
   (break-even odds ≤ 0.01%) — the hurdle is never binding; net value per
   hour of work is what separates rows.
 
@@ -96,12 +104,12 @@ See [MODEL.md](MODEL.md) for the full methodology.
 | Rankable (TVL ≥ $1M) | 214 |
 | Watchlist (snapshot's 40) | 40 / 40 covered |
 | Rankable with TVL ≥ $50M | 62 |
-| Total implied | $6.71B |
-| Total expected | $3.51B |
+| Total implied | $5.09B |
+| Total expected | $2.60B |
 
-Top of the board: Sentora Curator ($1.06B implied, 60.5% odds, rank #1–#5 bootstrapped),
-Steakhouse Financial ($1.05B, 64.4%), Gauntlet ($623M, 53.9%), Nonce Capital ($221M, 37.0%),
-Polymarket International ($216M, 95.6%).
+Top of the board: Sentora Curator ($635M implied, 60.5% odds, rank #1–#5 bootstrapped),
+Steakhouse Financial ($634M, 64.4%), Gauntlet ($384M, 53.9%), Nonce Capital ($144M, 37.0%),
+Polymarket International ($134M, 95.6%).
 
 ## Files
 

@@ -68,6 +68,14 @@
     'curve RMSE ' + mcv.curve_rmse_log10.toFixed(2) + ' · odds AUC ' + ocvSelected.toFixed(2) +
     ' (5-fold CV)' + wfTxt + ' · Huber curve tested and rejected (no held-out win).' +
     (function () {
+      var bk = mcv.blend_rmse_by_k_log10;
+      if (!bk || typeof mcv.curve_only_rmse_log10 !== 'number') return '';
+      var selK = 'k' + BOARD.calibration.multiple_shrinkage_k;
+      return ' Blend k=' + BOARD.calibration.multiple_shrinkage_k +
+        ' (held-out multiple RMSE ' + bk[selK].toFixed(3) + ' vs ' + bk.k8.toFixed(3) +
+        ' at k=8, ' + mcv.curve_only_rmse_log10.toFixed(3) + ' curve-only).';
+    })() +
+    (function () {
       var fe = BOARD.calibration.farm_economics;
       if (!fe) return '';
       var maxBe = 0;
