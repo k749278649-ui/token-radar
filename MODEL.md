@@ -1,12 +1,13 @@
-# Model — radar-3
+# Model — radar-4
 
 Token Radar's scoring model, fitted on the input snapshot on every run. No
 protocol name is ever hardcoded into the model: every number below is computed
-from the snapshot itself. radar-3 replaces radar-2's flat global median prior
-with a size curve, selects the odds shape by held-out AUC instead of by
-inspection, and adds bootstrap rank ranges, a full 758-protocol
-reconciliation and costed farm verdicts (see below); the candidate rule,
-growth factor and ranking are unchanged.
+from the snapshot itself. radar-4 replaces radar-3's (age, TVL) cell odds
+with a logistic regression on age, log TVL, the category launch rate and the
+negated 7-day change (CV AUC 0.777 vs 0.738), adds a walk-forward check for
+the size curve, tests and rejects a Huber curve fit, and adds a one-line
+integrity strip to the dashboard. The size curve, bootstrap, reconciliation
+and costed farm verdicts are unchanged.
 
 ## Data
 
@@ -76,7 +77,14 @@ global median, so the curve is the prior. radar-2 used the flat median as
 the prior and its top values were inflated for the giants (Sentora Curator
 $1,502M on radar-2, $1,055M here); radar-2's dev score fell slightly on
 resubmission (0.907 → 0.891), which is consistent with the judge finding
-those values less plausible.
+those values less plausible. radar-4 adds a walk-forward check: fitting on
+the 30 peers listed before 2024-01-01 and testing on the 41 dated peers
+listed later gives RMSE 0.559 against 0.676 flat, and fitting on the 42
+peers listed before 2025-01-01 and testing on the 29 dated peers listed
+later gives 0.582 against 0.725 flat — the curve generalises across time,
+not just across folds. A Huber
+(robust) fit was also tested in radar-4 and rejected: its 5-fold RMSE was
+0.626 against OLS 0.623, no held-out win, so OLS stays.
 
 Each peer ratio is **winsorized to [0.05, 5]** — the same bounds the final
 multiple is clamped to — before any median is taken or the curve is fitted.
@@ -130,23 +138,48 @@ held-out. The rejection was about the live pull, not about the shape.
 
 ## Launch odds
 
-The empirical token rate among **comparable dated protocols** (TVL ≥ $1M,
-not excluded, with a listing date) in the same age bucket **and** TVL tier,
-shrunk toward the bucket rate:
+A logistic regression on the 453-protocol cohort of **comparable dated
+protocols** (TVL ≥ $1M, not excluded, with a listing date), fitted by batch
+gradient descent (learning rate 0.15, 3,000 iterations, L2 1.0) and scored
+for every row from its own snapshot fields:
 
 ```
-odds(bucket, tier) = (launched in cell + 10 × bucket rate) / (cell size + 10)
+odds(p) = sigmoid(w0 + w1·age_years + w2·(log10(TVL) − 7)
+                  + w3·category_launch_rate(p) − w4·clamped_change_7d/100)
 ```
 
-The shape itself is chosen by held-out testing, not by inspection. Three
+- **age_years**: days since listing / 365. Age is the strongest single
+  signal (univariate AUC 0.735): older significant protocols usually have
+  a token.
+- **log10(TVL) − 7**: size centred at $10M. Weak alone (AUC 0.555), but
+  it separates young protocols that have already launched from young ones
+  that have not.
+- **category_launch_rate**: the category's token rate in the cohort,
+  shrunk toward the global rate (k=10). Strong alone (AUC 0.709);
+  categories range from 0.13 to 1.00. Computed on the training sample
+  only in CV, on the full cohort for the final model.
+- **negated clamped 7-day change**: clamp(change_7d, −60%, +120%) / 100,
+  negated. A fast rise is a *negative* signal (univariate AUC 0.360,
+  i.e. 0.640 reversed): fast growers are usually still pre-token, so a
+  rising TVL lowers the odds of already having a token.
+
+The shape itself is chosen by held-out testing, not by inspection. Four
 candidates were compared by 5-fold CV AUC on the 453-protocol cohort
 (folds by slug order, computed on every run): age-only 0.721, cell at
-k=10 **0.738**, cell at k=25 0.736. The cell rate at k=10 wins and is used;
-had age-only won, the board would use it. (An earlier random-fold check
-had the order reversed — the deterministic folds on the proper cohort
-settle it.) Young protocols split sharply by size, while old ones are
-saturated near 90% at every size, so the tier is worth using once the cell
-rate is shrunk toward its bucket. radar-1 used the bucket rate alone.
+k=10 0.738, cell at k=25 0.736, **logistic 0.777**. The logistic model
+wins and is used; had a simpler shape won, the board would use it. Chain
+count and listing year were also tried as extra features and dropped
+(CV 0.764 / 0.775 — no win over the four-feature model). The fitted
+weights and every category rate are recorded in the dossier's
+`calibration.logistic_odds`, so the odds are reproducible from the board
+alone. Unknown listing dates fall back to the global rate (54.3%). The
+detail view names the drivers behind each row's odds (for example,
+age 412d · cat 0.62 · chg −9.7%).
+
+The cell table from radar-3 is kept below as the diagnostic the logistic
+model replaced — it is what the shrinkage prior was, and it shows why a
+continuous model fits better: young protocols split sharply by size,
+while old ones are saturated near 90% at every size.
 
 | Age bucket | $1–10M | $10–100M | $100M+ | Bucket rate* |
 |---|---|---|---|---|

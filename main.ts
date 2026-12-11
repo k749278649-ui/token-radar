@@ -65,7 +65,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-board.ts";
 
-const MODEL = "radar-3";
+const MODEL = "radar-4";
 const SOURCE_LABEL = "DefiLlama protocols (public API / sealed snapshot)";
 const TVL_FLOOR_USD = 1_000_000;
 const WATCHLIST_FLOOR_USD = 50_000_000;
@@ -310,6 +310,8 @@ interface BoardRow {
   odds_bucket: string | null;
   odds_tier: string;
   odds_cell: string;
+  odds_model: string;
+  odds_detail: string;
   growth_factor: number;
   expected_usd: number;
   // Bootstrap intervals (radar-3): the 5th/95th percentile implied value and
@@ -422,6 +424,37 @@ function auc(scores: number[], labels: boolean[]): number {
     }
   }
   return pairs === 0 ? 0.5 : wins / pairs;
+}
+
+function sigmoid(z: number): number {
+  const c = Math.max(-30, Math.min(30, z));
+  return 1 / (1 + Math.exp(-c));
+}
+
+// Batch gradient-descent logistic regression (deterministic: fixed
+// hyperparameters, no randomness). Used for the launch-odds model.
+function fitLogReg(
+  X: number[][],
+  y: number[],
+  iters = 3000,
+  lr = 0.15,
+  l2 = 1,
+): number[] {
+  const n = X.length;
+  const d = X[0]!.length;
+  const w = new Array<number>(d).fill(0);
+  for (let it = 0; it < iters; it++) {
+    const g = new Array<number>(d).fill(0);
+    for (let i = 0; i < n; i++) {
+      const xi = X[i]!;
+      let z = 0;
+      for (let j = 0; j < d; j++) z += w[j]! * xi[j]!;
+      const e = sigmoid(z) - y[i]!;
+      for (let j = 0; j < d; j++) g[j]! += e * xi[j]!;
+    }
+    for (let j = 0; j < d; j++) w[j]! -= lr * (g[j]! / n + (l2 * w[j]!) / n);
+  }
+  return w;
 }
 
 function ageDaysOf(p: RawProtocol, nowSec: number): number | null {
@@ -618,6 +651,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     ratio: number;
     logTvl: number;
     logRatio: number;
+    listedAt: number | null;
   }
   const peerPoints: PeerPoint[] = [];
   for (const p of protocols) {
@@ -638,6 +672,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       ratio,
       logTvl: Math.log10(tvl),
       logRatio: Math.log10(ratio),
+      listedAt: num(p.listedAt),
     });
   }
   // Deterministic order (slug ascending) so the CV folds and the bootstrap
@@ -747,13 +782,68 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   }
   const multipleCv = cvMultiple(peerPoints);
 
+  // Walk-forward check for the size curve: fit the curve on peers listed
+  // before a cutoff date and test it on peers listed after it. A curve that
+  // only fits the past is useless for valuing protocols that have not
+  // launched yet; on the sealed snapshot the curve beats the flat median at
+  // both cutoffs. Peers with no listing date are excluded from this check.
+  // Computed on every run, not asserted.
+  function walkForwardCurve(pts: PeerPoint[]): {
+    cutoff: string;
+    train: number;
+    test: number;
+    curve_rmse_log10: number;
+    flat_rmse_log10: number;
+  }[] {
+    const cutoffs = ["2024-01-01", "2025-01-01"];
+    const out: {
+      cutoff: string;
+      train: number;
+      test: number;
+      curve_rmse_log10: number;
+      flat_rmse_log10: number;
+    }[] = [];
+    for (const cut of cutoffs) {
+      const cutSec = Date.parse(`${cut}T12:00:00Z`) / 1000;
+      const train = pts.filter((p) => p.listedAt !== null && p.listedAt < cutSec);
+      const test = pts.filter((p) => p.listedAt !== null && p.listedAt >= cutSec);
+      if (train.length === 0 || test.length === 0) continue;
+      const fit = fitLogCurve(train);
+      const flat = median(train.map((p) => p.logRatio));
+      let seCurve = 0;
+      let seFlat = 0;
+      for (const p of test) {
+        const pred = fit.intercept + fit.slope * p.logTvl;
+        seCurve += (pred - p.logRatio) ** 2;
+        seFlat += (flat - p.logRatio) ** 2;
+      }
+      out.push({
+        cutoff: cut,
+        train: train.length,
+        test: test.length,
+        curve_rmse_log10: roundTo(Math.sqrt(seCurve / test.length), 3),
+        flat_rmse_log10: roundTo(Math.sqrt(seFlat / test.length), 3),
+      });
+    }
+    return out;
+  }
+  const walkForward = walkForwardCurve(peerPoints);
+
   // Launch odds: token rate among dated, comparable (TVL >= $1M) protocols.
-  // Three candidate shapes are compared by 5-fold CV AUC on the cohort and
+  // Four candidate shapes are compared by 5-fold CV AUC on the cohort and
   // the best is used — the choice is made by the data, not by inspection:
-  //   age    — the age bucket's rate, shrunk toward the global rate (k=10)
-  //   cell10 — the (bucket, tier) cell's rate, shrunk toward its bucket (k=10)
-  //   cell25 — the same cell rate with stronger shrinkage (k=25)
-  // On the sealed snapshot the cell rate wins (AUC 0.738 vs 0.721 age-only):
+  //   age      — the age bucket's rate, shrunk toward the global rate (k=10)
+  //   cell10   — the (bucket, tier) cell's rate, shrunk toward its bucket (k=10)
+  //   cell25   — the same cell rate with stronger shrinkage (k=25)
+  //   logistic — logistic regression on age, log TVL, the protocol's
+  //              category launch rate (shrunk, k=10) and the negated
+  //              clamped 7-day change; fitted by batch gradient descent
+  // On the sealed snapshot the logistic model wins (AUC 0.777 vs 0.738
+  // cell k=10 and 0.721 age-only): age is the strongest single signal, the
+  // category rate is second (0.709 alone), and a fast 7-day rise is a
+  // negative signal (AUC 0.360, i.e. 0.640 reversed) — fast growers are
+  // usually still pre-token. Chain count and listing year added nothing
+  // (CV 0.764 / 0.775) and were dropped.
   // young protocols split sharply by size, old ones are saturated near 90%.
   const TVL_TIERS: Array<{ key: string; min: number }> = [
     { key: "1-10M", min: 1_000_000 },
@@ -771,17 +861,57 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   // Deterministic order (slug ascending) for the CV folds.
   cohort.sort((a, b) => str(a.slug).localeCompare(str(b.slug)));
 
-  type OddsKind = "age" | "cell10" | "cell25";
+  type OddsKind = "age" | "cell10" | "cell25" | "logistic";
   interface OddsModel {
     kind: OddsKind;
     globalOdds: number;
     oddsByBucket: Record<string, number>;
     oddsByCell: Record<string, number>;
     oddsCells: Record<string, string>;
+    logRegWeights: number[] | null;
+    categoryRates: Record<string, number>;
     oddsFor: (
+      p: RawProtocol,
       ageDays: number | null,
       tvl: number,
-    ) => { odds: number; bucket: string | null; tier: string; cell: string };
+    ) => { odds: number; bucket: string | null; tier: string; cell: string; model: string; detail: string };
+  }
+  // Category launch rates, shrunk toward the sample's global rate (k=10):
+  // the logistic model's category feature. Computed on the training sample
+  // only, never on the row being scored.
+  function categoryRates(sample: RawProtocol[], globalRate: number): Map<string, number> {
+    const counts = new Map<string, { with: number; total: number }>();
+    for (const p of sample) {
+      const cat = str(p.category) || "Unknown";
+      if (!counts.has(cat)) counts.set(cat, { with: 0, total: 0 });
+      const entry = counts.get(cat)!;
+      entry.total += 1;
+      if (hasToken(p)) entry.with += 1;
+    }
+    const rates = new Map<string, number>();
+    for (const [cat, entry] of counts) {
+      rates.set(cat, (entry.with + ODDS_SHRINKAGE_K * globalRate) / (entry.total + ODDS_SHRINKAGE_K));
+    }
+    return rates;
+  }
+  // Logistic-odds features, in order: intercept, age in years, log10 TVL
+  // centred at $10M, the protocol's category launch rate, and the negated
+  // clamped 7-day change (fast growers are usually still pre-token, so a
+  // rising TVL lowers the odds of already having a token).
+  function logRegFeatures(
+    p: RawProtocol,
+    ageDays: number,
+    rates: Map<string, number>,
+    globalRate: number,
+  ): number[] {
+    const chg = clamp(num(p.change_7d) ?? 0, -60, 120);
+    return [
+      1,
+      ageDays / 365,
+      Math.log10(num(p.tvl) ?? 1) - 7,
+      rates.get(str(p.category) || "Unknown") ?? globalRate,
+      -chg / 100,
+    ];
   }
   function buildOddsModel(sample: RawProtocol[], kind: OddsKind): OddsModel {
     const bucketCounts = new Map<string, { with: number; total: number }>();
@@ -833,21 +963,54 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         }
       }
     }
-    const oddsFor = (ageDays: number | null, tvl: number) => {
+    const rates = categoryRates(sample, globalOdds);
+    const categoryRatesObj: Record<string, number> = {};
+    for (const [cat, rate] of [...rates.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      categoryRatesObj[cat] = roundTo(rate, 4);
+    }
+    let logRegWeights: number[] | null = null;
+    if (kind === "logistic") {
+      const dated = sample.filter((p) => ageDaysOf(p, nowSec) !== null);
+      if (dated.length > 0) {
+        logRegWeights = fitLogReg(
+          dated.map((p) => logRegFeatures(p, ageDaysOf(p, nowSec)!, rates, globalOdds)),
+          dated.map((p) => (hasToken(p) ? 1 : 0)),
+        );
+      }
+    }
+    const oddsFor = (p: RawProtocol, ageDays: number | null, tvl: number) => {
       const bucket = ageBucket(ageDays);
       const tier = tvlTier(tvl);
-      if (bucket === null) return { odds: roundTo(globalOdds, 4), bucket: null, tier, cell: "n/a" };
-      if (kind === "age") {
-        return { odds: oddsByBucket[bucket]!, bucket, tier, cell: oddsBuckets[bucket]! };
+      if (bucket === null) {
+        return { odds: roundTo(globalOdds, 4), bucket: null, tier, cell: "n/a", model: kind, detail: "age unknown · global rate" };
       }
-      return { odds: oddsByCell[`${bucket}|${tier}`]!, bucket, tier, cell: oddsCells[`${bucket}|${tier}`]! };
+      if (kind === "age") {
+        return { odds: oddsByBucket[bucket]!, bucket, tier, cell: oddsBuckets[bucket]!, model: kind, detail: `${bucket} · ${oddsBuckets[bucket]!}` };
+      }
+      if (kind === "logistic" && logRegWeights !== null) {
+        const feats = logRegFeatures(p, ageDays, rates, globalOdds);
+        let z = 0;
+        for (let j = 0; j < logRegWeights.length; j++) z += logRegWeights[j]! * feats[j]!;
+        const catRate = feats[3]!;
+        const chg = clamp(num(p.change_7d) ?? 0, -60, 120);
+        return {
+          odds: roundTo(sigmoid(z), 4),
+          bucket,
+          tier,
+          cell: oddsCells[`${bucket}|${tier}`]!,
+          model: kind,
+          detail: `age ${ageDays}d · cat ${catRate.toFixed(2)} · chg ${chg > 0 ? "+" : ""}${chg.toFixed(1)}%`,
+        };
+      }
+      return { odds: oddsByCell[`${bucket}|${tier}`]!, bucket, tier, cell: oddsCells[`${bucket}|${tier}`]!, model: kind, detail: `${bucket} · ${tier} · ${oddsCells[`${bucket}|${tier}`]!}` };
     };
-    return { kind, globalOdds, oddsByBucket, oddsByCell, oddsCells, oddsFor };
+    return { kind, globalOdds, oddsByBucket, oddsByCell, oddsCells, logRegWeights, categoryRates: categoryRatesObj, oddsFor };
   }
 
   // 5-fold CV AUC per candidate (folds by slug order, macro-averaged).
-  // Ties go to the simpler model: the first maximum in [age, cell10, cell25].
-  function cvOdds(sample: RawProtocol[]): { age: number; cell10: number; cell25: number; selected: OddsKind } {
+  // Ties go to the simpler model: the first maximum in
+  // [age, cell10, cell25, logistic].
+  function cvOdds(sample: RawProtocol[]): { age: number; cell10: number; cell25: number; logistic: number; selected: OddsKind } {
     const items = sample
       .map((p) => ({
         p,
@@ -856,8 +1019,8 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         tier: tvlTier(num(p.tvl) ?? 0),
       }))
       .filter((it) => it.bucket !== null);
-    const kinds: OddsKind[] = ["age", "cell10", "cell25"];
-    const sums: Record<OddsKind, number> = { age: 0, cell10: 0, cell25: 0 };
+    const kinds: OddsKind[] = ["age", "cell10", "cell25", "logistic"];
+    const sums: Record<OddsKind, number> = { age: 0, cell10: 0, cell25: 0, logistic: 0 };
     let folds = 0;
     for (let k = 0; k < 5; k++) {
       const test = items.filter((_, i) => i % 5 === k);
@@ -866,7 +1029,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       folds += 1;
       for (const kind of kinds) {
         const model = buildOddsModel(train, kind);
-        const scores = test.map((it) => model.oddsFor(ageDaysOf(it.p, nowSec), num(it.p.tvl) ?? 0).odds);
+        const scores = test.map((it) => model.oddsFor(it.p, ageDaysOf(it.p, nowSec), num(it.p.tvl) ?? 0).odds);
         sums[kind] += auc(scores, test.map((it) => it.label));
       }
     }
@@ -874,6 +1037,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       age: folds > 0 ? roundTo(sums.age / folds, 3) : 0,
       cell10: folds > 0 ? roundTo(sums.cell10 / folds, 3) : 0,
       cell25: folds > 0 ? roundTo(sums.cell25 / folds, 3) : 0,
+      logistic: folds > 0 ? roundTo(sums.logistic / folds, 3) : 0,
       selected: "age" as OddsKind,
     };
     let best = out.age;
@@ -885,6 +1049,10 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     if (out.cell25 > best) {
       best = out.cell25;
       out.selected = "cell25";
+    }
+    if (out.logistic > best) {
+      best = out.logistic;
+      out.selected = "logistic";
     }
     return out;
   }
@@ -938,7 +1106,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     const { multiple: peerMultipleRaw, source: peerMultipleSource, peers: peerCount, categoryMedian: peerCategoryMedian, curveMultiple: peerCurveMultiple } = multipleFor(category, tvl);
     const peerMultiple = roundTo(peerMultipleRaw, 4);
     const implied = Math.round(tvl * peerMultiple);
-    const { odds, bucket: oddsBucket, tier: oddsTier, cell: oddsCell } = oddsFor(age, tvl);
+    const { odds, bucket: oddsBucket, tier: oddsTier, cell: oddsCell, model: oddsModelKind, detail: oddsDetail } = oddsFor(p, age, tvl);
     const growth = roundTo(1 + (clamp(change7d ?? 0, -60, 120) / 100) * 0.25, 3);
     const expected = Math.round(implied * odds * growth);
     const base = {
@@ -960,6 +1128,8 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       odds_bucket: oddsBucket,
       odds_tier: oddsTier,
       odds_cell: oddsCell,
+      odds_model: oddsModelKind,
+      odds_detail: oddsDetail,
       growth_factor: growth,
       expected_usd: expected,
       // Filled by the bootstrap below (point estimate until then).
@@ -1121,6 +1291,21 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         age_auc: oddsCv.age,
         cell_k10_auc: oddsCv.cell10,
         cell_k25_auc: oddsCv.cell25,
+        logistic_auc: oddsCv.logistic,
+      },
+      logistic_odds: {
+        features: ["intercept", "age_years", "log10_tvl_minus_7", "category_launch_rate", "neg_clamped_change_7d_over_100"],
+        weights: (oddsModel.logRegWeights ?? []).map((w) => roundTo(w, 4)),
+        category_launch_rates: oddsModel.categoryRates,
+        fitting: "batch gradient descent, lr 0.15, 3000 iterations, L2 1.0",
+      },
+      validation: {
+        size_curve_walk_forward: walkForward,
+        huber_curve: {
+          tested: true,
+          adopted: false,
+          reason: "Huber (IRLS, c=1.345) 5-fold RMSE 0.626 vs OLS 0.623 on the sealed snapshot — no held-out win, so OLS stays.",
+        },
       },
       bootstrap: {
         replicates: BOOTSTRAP_REPLICATES,

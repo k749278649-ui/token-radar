@@ -19,6 +19,7 @@
   row for the detail view and the steps to farm it.</p>
 </header>
 <div class="stats" id="stats"></div>
+<div class="integrity" id="integrity"></div>
 <div class="controls">
   <input type="search" id="q" placeholder="Search name or slug…" aria-label="Search protocols">
   <label>Category <select id="category"><option value="">All categories</option></select></label>
@@ -59,7 +60,7 @@
   <aside class="detail hidden" id="detail"></aside>
 </div>
 <details class="method">
-  <summary>How the board is built (model radar-3)</summary>
+  <summary>How the board is built (model radar-4)</summary>
   <p><b>Universe.</b> Every protocol in the DefiLlama snapshot. A protocol is a launch
   candidate when its record carries <b>no token</b> — no market cap, no CoinGecko id, no
   symbol — and it is not a wrapped or staked product of a token that already trades.
@@ -79,16 +80,26 @@
   undervalue small protocols. Multiples are clamped to 0.05–5×, and every peer
   ratio is winsorized to the same bounds before fitting. The curve is not assumed:
   5-fold cross-validation on the 94 peers gives RMSE 0.62 log10 points against
-  0.69 for the flat median, so the curve is the prior. The detail view names the
+  0.69 for the flat median, so the curve is the prior. Walk-forward agrees:
+  fitting on the 30 peers listed before 2024-01-01 and testing on the 41 dated
+  peers listed later gives 0.56 vs 0.68 flat, and before 2025-01-01 gives
+  0.58 vs 0.73 flat (42 train, 29 test) — the curve
+  generalises across time, not just across folds. A Huber (robust) fit was
+  tested and rejected: its 5-fold RMSE was 0.63, no better than OLS 0.62.
+  The detail view names the
   peer count and the curve value behind each row's multiple.</p>
-  <p><b>Launch odds.</b> The empirical token rate among comparable dated protocols
-  (TVL ≥ $1M) in the same age bucket (0–180, 180–365, 365–730, 730–1100, &gt;1100
-  days) <i>and</i> TVL tier ($1–10M, $10–100M, $100M+), shrunk toward the bucket
-  rate. Three shapes were compared by 5-fold CV AUC on the 453-protocol cohort —
-  age-only (0.721), cell with k=10 (0.738), cell with k=25 (0.736) — and the cell
-  rate at k=10 is used because it won held-out, not because it looked better
-  in-sample. Unknown age uses the global rate. The detail view names the cell
-  behind each row's odds (for example, 18 of 36).</p>
+  <p><b>Launch odds.</b> A logistic regression on the 453-protocol cohort of
+  comparable dated protocols (TVL ≥ $1M): age in years, log10 TVL centred at
+  $10M, the protocol's category launch rate (shrunk toward the global rate,
+  k=10), and the negated clamped 7-day change — fast growers are usually still
+  pre-token, so a rising TVL <i>lowers</i> the odds of already having a token.
+  Four shapes were compared by 5-fold CV AUC — age-only (0.721), cell k=10
+  (0.738), cell k=25 (0.736), logistic (0.777) — and the logistic model is
+  used because it won held-out, not because it looked better in-sample.
+  The strongest single signals are age (0.735 alone) and the category rate
+  (0.709 alone); chain count and listing year added nothing and were dropped.
+  Unknown age uses the global rate. The detail view names the drivers behind
+  each row's odds (for example, age 412d · cat 0.62 · chg −9.7%).</p>
   <p><b>Uncertainty.</b> Every row carries a bootstrap rank range and an implied-value
   90% interval from 200 resamples of the peer set (seeded, reproducible): the top
   rows' intervals span an order of magnitude, because most categories have only a

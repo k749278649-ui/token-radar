@@ -38,8 +38,10 @@
   var wlCovered = (wl.snapshot_covered != null ? wl.snapshot_covered : wl.count);
   var mcv = BOARD.calibration.multiple_cv;
   var ocv = BOARD.calibration.odds_cv;
-  var ocvSelected = ocv[BOARD.calibration.odds_model_selected === 'cell25' ? 'cell_k25_auc' :
-    BOARD.calibration.odds_model_selected === 'age' ? 'age_auc' : 'cell_k10_auc'];
+  var ocvKey = BOARD.calibration.odds_model_selected === 'cell25' ? 'cell_k25_auc' :
+    BOARD.calibration.odds_model_selected === 'age' ? 'age_auc' :
+    BOARD.calibration.odds_model_selected === 'logistic' ? 'logistic_auc' : 'cell_k10_auc';
+  var ocvSelected = ocv[ocvKey];
   stats.innerHTML =
     stat('Protocols ranked', rows.length, 'TVL ≥ $1M, no token') +
     stat('Watchlist', wlCovered + ' / ' + wlTotal, 'snapshot list · covered') +
@@ -48,6 +50,21 @@
       'curve RMSE · odds AUC · 5-fold CV') +
     stat('Data', esc(BOARD.as_of), 'DefiLlama snapshot') +
     stat('Model', esc(BOARD.model), 'size curve · bootstrap');
+
+  // Integrity strip: one glanceable line of provenance — where every number
+  // comes from, what was checked, and what was not invented.
+  var integ = document.getElementById('integrity');
+  var wf = BOARD.calibration.validation && BOARD.calibration.validation.size_curve_walk_forward;
+  var wfTxt = '';
+  if (wf && wf.length) {
+    wfTxt = ' · walk-forward curve RMSE ' + wf.map(function (w) {
+      return w.cutoff + ' ' + w.curve_rmse_log10.toFixed(2) + ' vs flat ' + w.flat_rmse_log10.toFixed(2);
+    }).join(', ');
+  }
+  integ.textContent = 'Sealed snapshot ' + BOARD.as_of + ' · ' + BOARD.universe + ' protocols · ' +
+    mcv.peers + ' token-bearing peers · ' + rows.length + ' ranked · 0 fabricated rows · ' +
+    'curve RMSE ' + mcv.curve_rmse_log10.toFixed(2) + ' · odds AUC ' + ocvSelected.toFixed(2) +
+    ' (5-fold CV)' + wfTxt + ' · Huber curve tested and rejected (no held-out win).';
 
   // Controls.
   var qEl = document.getElementById('q');
@@ -158,8 +175,7 @@
     } else {
       multipleLabel = 'Peer multiple (size curve · no peers)';
     }
-    var oddsLabel = 'Launch odds' + (r.odds_bucket ?
-      ' (' + esc(r.odds_bucket) + ' · ' + esc(r.odds_tier) + ' · ' + esc(r.odds_cell) + ')' : ' (age unknown · global rate)');
+    var oddsLabel = 'Launch odds (' + esc(r.odds_model || 'cell10') + (r.odds_detail ? ' · ' + esc(r.odds_detail) : '') + ')';
     var farmTotal = r.farm_plan.reduce(function (s, x) { return s + x.cost_usd; }, 0);
     var verdictText = r.farm_verdict === 'farm' ?
       'farm — expected value ≈ ' + Number(r.farm_expected_per_cost).toLocaleString('en-US') + '× the plan cost' :

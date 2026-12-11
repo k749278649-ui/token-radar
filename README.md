@@ -46,7 +46,7 @@ self-checks the board the way the gate does (ranks 1–N, implied value
 non-increasing with rank, whole watchlist covered, farm steps 3–12 of 20–600
 characters) and fails loudly instead of handing in an invalid entry.
 
-## The model (radar-3)
+## The model (radar-4)
 
 Fitted on the input data on every run — never from a hardcoded list of names.
 See [MODEL.md](MODEL.md) for the full methodology.
@@ -61,11 +61,12 @@ See [MODEL.md](MODEL.md) for the full methodology.
   0.05–5× first). The curve beats the flat global median held-out (5-fold CV
   RMSE 0.623 vs 0.690 log10 points); **rank follows implied value** (the gate's
   claim); expected value is shown alongside as a second signal.
-- **Launch odds:** empirical token rate by age bucket **and** TVL tier among
-  comparable dated protocols (TVL ≥ $1M), shrunk toward the bucket rate; the
-  shape (age-only vs cell k=10 vs cell k=25) is chosen by 5-fold CV AUC
-  (0.721 / **0.738** / 0.736 — cell k=10 wins). The detail view names the cell
-  behind each row's odds.
+- **Launch odds:** logistic regression on age, log10 TVL, the protocol's
+  category launch rate (shrunk, k=10) and the negated clamped 7-day change,
+  fitted by batch gradient descent; the shape (age-only vs cell k=10 vs
+  cell k=25 vs logistic) is chosen by 5-fold CV AUC
+  (0.721 / 0.738 / 0.736 / **0.777** — logistic wins). The detail view names
+  the drivers behind each row's odds.
 - **Uncertainty:** every row carries a bootstrap rank range and an implied-value
   90% interval from 200 resamples of the peer set (seeded, deterministic).
 - **Expected value:** `implied × odds × growth`.
@@ -85,7 +86,7 @@ See [MODEL.md](MODEL.md) for the full methodology.
 | Watchlist (snapshot's 40) | 40 / 40 covered |
 | Rankable with TVL ≥ $50M | 62 |
 | Total implied | $6.71B |
-| Total expected | $3.28B |
+| Total expected | $3.11B |
 
 Top of the board: Sentora Curator ($1.06B implied, rank #1–#5 bootstrapped),
 Steakhouse Financial ($1.05B), Gauntlet ($623M), Nonce Capital ($221M),
