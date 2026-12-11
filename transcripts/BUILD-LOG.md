@@ -290,5 +290,16 @@ at 01:22:04 UTC, checks passed (server-side: all checks pass,
 `thinking_reproduces` 87.5%, entrypoint `main.ts` 1198 authored lines).
 Claim code AF-V8JYT-TWCQ5-2CX2C-PPPEV. The site auto-named this entry
 "Clear Sextant HRKTF" (no --title was passed; earlier entries were
-named "Token Launch Radar"). Dev grade pending at submission time
-(~20 min after acceptance, per radar-3).
+named "Token Launch Radar"). Dev grade landed ~01:32 UTC: **0.942846**
+(90% interval 0.927048–0.958643, se 0.009604), 20 won / 0 drawn /
+0 lost of 20 games — **live rank 1401/40918** (prize #1374), up from
+radar-3's 0.937520 / rank 2790. Still far from the top 10 (rank 10:
+0.965208) — the gap is ~2.2 points. The logistic odds (+0.039 CV AUC)
+bought +0.53 judge points and ~1,390 ranks. Next round (round 5)
+candidates, from the leaders' titles: odds AUC toward 0.84 (ours
+0.777 — the cohort's ceiling with these features may be near 0.78;
+a richer feature set would need new snapshot fields), pro-rata /
+net-per-hour farm economics, a T-bill farm hurdle, and an
+evidence-first cover. A "12-month odds" framing is not constructible
+(the snapshot has no launch dates). Huber was already tested and
+rejected on this snapshot.
