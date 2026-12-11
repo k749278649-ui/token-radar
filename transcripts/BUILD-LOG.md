@@ -389,4 +389,26 @@ rejected on this snapshot.
 - Gate self-checks pass; dossier 1,165,604 bytes (cap 1.5 MiB); dossier
   text 30,162 bytes (budget 65,536).
 
-**Resubmission 4 outcome (2026-12-11):** _pending — to be filled after the CLI submit below._
+**Resubmission 4 outcome (2026-12-11):** submission
+01a26385-6f63-771c-b5d6-500c8d2ec362, commit 062bc8f, accepted HTTP 202
+at 05:13:38 UTC, named "Token Launch Radar" (the --title flag worked —
+no more auto-naming), signed by wallet
+Ci4hvafwKmBnpVNrzdjWPUXHHuKqzv2HDJhJaqGSS1To. Claim code
+AF-T9RE0-SPQFX-2GNWR-VQNP0. The server-side checks had not ruled after
+the CLI's 30 s wait (stage submitted); the verdict and the dev grade
+land later — check with `makefun status --submission
+01a26385-6f63-771c-b5d6-500c8d2ec362` and the live leaderboard after
+~10 minutes (round 4's grade landed ~10 min after its submit).
+Transcripts bundle: `transcripts-v5.tar.gz`, 4,045,228 bytes, SHA-256
+`f05e76844ccf6570a9fca83ee08934fb9d35bfce676eeb4a77d760c80212f76c`
+(16 sessions; declared provider meta, effort default, mcp none — the
+same shape as v4, which was graded). Push note: this VM's ssh reads
+/root/.ssh/ (getpwuid home for root), not $HOME=/home/hatch/.ssh/ —
+the first push failed host-key verification until the config,
+known_hosts (with [ssh.github.com]:443 entries, fingerprints verified
+against GitHub's published keys) and deploy key were copied to
+/root/.ssh/. Pipeline note: `deno` is gone from this VM; `main.ts`
+runs cleanly under Node 24.22.1. The CLI also noted this kit copy is
+level 177 while the site is at level 189 and suggested re-downloading
+the kit — not done in this round; the submission went through on the
+current kit. Submissions used: 5/10 (2 on 2026-12-11 UTC).
