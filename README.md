@@ -46,7 +46,7 @@ self-checks the board the way the gate does (ranks 1–N, implied value
 non-increasing with rank, whole watchlist covered, farm steps 3–12 of 20–600
 characters) and fails loudly instead of handing in an invalid entry.
 
-## The model (radar-2)
+## The model (radar-3)
 
 Fitted on the input data on every run — never from a hardcoded list of names.
 See [MODEL.md](MODEL.md) for the full methodology.
@@ -56,30 +56,40 @@ See [MODEL.md](MODEL.md) for the full methodology.
   The exclusion list follows the house's own watchlist rule, so every slug on
   the snapshot's watchlist is rankable.
 - **Implied value:** `TVL × peer multiple`, where the multiple is a shrinkage
-  blend of the category's median mcap/TVL and the global median (peer ratios
-  winsorized to 0.05–5× first, so one absurd peer cannot drag a category to
-  the clamp); **rank follows implied value** (the gate's claim); expected value
-  is shown alongside as a second signal.
+  blend of the category's median mcap/TVL and the **size curve** at the row's
+  own TVL (log-log OLS fit of peer mcap/TVL on TVL; peer ratios winsorized to
+  0.05–5× first). The curve beats the flat global median held-out (5-fold CV
+  RMSE 0.623 vs 0.690 log10 points); **rank follows implied value** (the gate's
+  claim); expected value is shown alongside as a second signal.
 - **Launch odds:** empirical token rate by age bucket **and** TVL tier among
   comparable dated protocols (TVL ≥ $1M), shrunk toward the bucket rate; the
-  detail view names the cell behind each row's odds.
+  shape (age-only vs cell k=10 vs cell k=25) is chosen by 5-fold CV AUC
+  (0.721 / **0.738** / 0.736 — cell k=10 wins). The detail view names the cell
+  behind each row's odds.
+- **Uncertainty:** every row carries a bootstrap rank range and an implied-value
+  90% interval from 200 resamples of the peer set (seeded, deterministic).
 - **Expected value:** `implied × odds × growth`.
+- **Farm plans:** 7 steps per protocol, costed, with a verdict (expected value
+  against the plan's own cost).
 
 ## Results on the sealed snapshot (2026-11-14, 758 protocols)
 
 | | |
 |---|---|
 | Protocols in snapshot | 758 |
+| Record a token | 416 (144 with a market cap, 272 signal-only) |
 | Record no token | 342 |
+| Out of scope by the exclusion rule | 128 |
 | After exclusions | 214 |
 | Rankable (TVL ≥ $1M) | 214 |
 | Watchlist (snapshot's 40) | 40 / 40 covered |
 | Rankable with TVL ≥ $50M | 62 |
-| Total implied | $8.40B |
-| Total expected | $4.15B |
+| Total implied | $6.71B |
+| Total expected | $3.28B |
 
-Top of the board: Sentora Curator ($1.50B implied), Steakhouse Financial
-($1.50B), Gauntlet ($859M), Veda ($317M), Nonce Capital ($280M).
+Top of the board: Sentora Curator ($1.06B implied, rank #1–#5 bootstrapped),
+Steakhouse Financial ($1.05B), Gauntlet ($623M), Nonce Capital ($221M),
+Polymarket International ($216M).
 
 ## Files
 

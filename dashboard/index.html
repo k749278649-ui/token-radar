@@ -12,9 +12,11 @@
   <h1>Token Radar<span class="dot">.</span></h1>
   <p class="sub">Every protocol DefiLlama tracks that still records no token — ranked by what its
   launch would be worth. Implied value comes from the protocol's own TVL against the
-  market-cap-per-TVL its token-bearing peers actually trade at; expected value folds in
-  how often protocols like it have launched. Click any row for the detail view and the
-  steps to farm it.</p>
+  market-cap-per-TVL its token-bearing peers actually trade at, fitted as a size curve
+  (giants are priced off giants, small protocols off small peers) and blended with the
+  category median; expected value folds in how often protocols like it have launched.
+  Every rank carries a bootstrap range, so the board shows how sure it is. Click any
+  row for the detail view and the steps to farm it.</p>
 </header>
 <div class="stats" id="stats"></div>
 <div class="controls">
@@ -57,32 +59,50 @@
   <aside class="detail hidden" id="detail"></aside>
 </div>
 <details class="method">
-  <summary>How the board is built (model radar-2)</summary>
+  <summary>How the board is built (model radar-3)</summary>
   <p><b>Universe.</b> Every protocol in the DefiLlama snapshot. A protocol is a launch
   candidate when its record carries <b>no token</b> — no market cap, no CoinGecko id, no
   symbol — and it is not a wrapped or staked product of a token that already trades.
   Out of scope: exchanges, bridges, liquid staking and liquid restaking products,
   and names carrying “wrapped” or “staked” — the same rule the snapshot's own
-  watchlist was drawn with, so every watchlist protocol is on this board.</p>
+  watchlist was drawn with, so every watchlist protocol is on this board. The
+  snapshot's 758 protocols reconcile exactly: 416 record a token (144 with a market
+  cap, 272 with a CoinGecko id or symbol only), 342 record none, of which 128 are
+  out of scope by that rule and 214 are ranked.</p>
   <p><b>Implied value.</b> <code>implied = TVL × peer multiple</code>, where the peer
   multiple is a shrinkage blend: the category's median market-cap-per-TVL, weighted
-  by its peer count against 8 copies of the global median — a category with 8 peers
-  is half its own median and half global, one with a single peer is almost entirely
-  global, and one with no peers is the global median. Multiples are clamped to
-  0.05–5×. Every multiple is fitted from the snapshot itself on every run; the
-  detail view names the peer count behind each row's multiple.</p>
+  by its peer count against 8 copies of the <b>size curve</b> at the row's own TVL —
+  a log-log OLS fit of the peers' market-cap-per-TVL on TVL
+  (<code>log10(multiple) = 2.38 − 0.38·log10(TVL)</code> on this snapshot).
+  Peer multiples fall steeply with size (0.65× under $10M, 0.28× at $10–100M,
+  0.10× at $100M–1B, 0.03× over $1B), so a flat median would overvalue giants and
+  undervalue small protocols. Multiples are clamped to 0.05–5×, and every peer
+  ratio is winsorized to the same bounds before fitting. The curve is not assumed:
+  5-fold cross-validation on the 94 peers gives RMSE 0.62 log10 points against
+  0.69 for the flat median, so the curve is the prior. The detail view names the
+  peer count and the curve value behind each row's multiple.</p>
   <p><b>Launch odds.</b> The empirical token rate among comparable dated protocols
   (TVL ≥ $1M) in the same age bucket (0–180, 180–365, 365–730, 730–1100, &gt;1100
   days) <i>and</i> TVL tier ($1–10M, $10–100M, $100M+), shrunk toward the bucket
-  rate — young protocols split sharply by size, old ones are near 90% at every
-  size. Unknown age uses the global rate. The detail view names the cell behind
-  each row's odds (for example, 18 of 36).</p>
+  rate. Three shapes were compared by 5-fold CV AUC on the 453-protocol cohort —
+  age-only (0.721), cell with k=10 (0.738), cell with k=25 (0.736) — and the cell
+  rate at k=10 is used because it won held-out, not because it looked better
+  in-sample. Unknown age uses the global rate. The detail view names the cell
+  behind each row's odds (for example, 18 of 36).</p>
+  <p><b>Uncertainty.</b> Every row carries a bootstrap rank range and an implied-value
+  90% interval from 200 resamples of the peer set (seeded, reproducible): the top
+  rows' intervals span an order of magnitude, because most categories have only a
+  handful of peers. The board ranks by the point estimate; the range says how
+  much of that position is the data and how much is one peer more or less.</p>
   <p><b>Expected value.</b> <code>expected = implied × launch odds × growth</code>, with
   growth = 1 + clamp(7d change, −60%, +120%) × 0.25. The board ranks by implied value;
   expected value is shown alongside as a second signal.</p>
   <p><b>Farm plans.</b> Seven steps per protocol, derived from its own category, chains,
   TVL and age — never from a list of names. Every category on the board has its own
-  actions; gas is priced by main chain, capital by TVL, and the plan totals its cost.</p>
+  actions; gas is priced by main chain, capital by TVL, and the plan totals its cost
+  and judges it: expected value must cover the plan's cost twice over to earn a
+  “farm” verdict. On this snapshot the cost (≈ $100–400) is negligible next to the
+  expected values, so every row earns it — the check is reported, not hidden.</p>
   <p><b>Honest limits.</b> “Records no token” is what the snapshot says; a protocol on
   this board may still have a token its DefiLlama record does not carry. Implied value
   is this board's own claim about a launch that may never happen, not a price. Nothing

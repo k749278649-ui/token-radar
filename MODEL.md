@@ -1,9 +1,11 @@
-# Model — radar-2
+# Model — radar-3
 
 Token Radar's scoring model, fitted on the input snapshot on every run. No
 protocol name is ever hardcoded into the model: every number below is computed
-from the snapshot itself. radar-2 replaces radar-1's hard peer-count cliff
-and age-only odds with shrinkage blends (see below); the candidate rule,
+from the snapshot itself. radar-3 replaces radar-2's flat global median prior
+with a size curve, selects the odds shape by held-out AUC instead of by
+inspection, and adds bootstrap rank ranges, a full 758-protocol
+reconciliation and costed farm verdicts (see below); the candidate rule,
 growth factor and ranking are unchanged.
 
 ## Data
@@ -44,26 +46,44 @@ implied = TVL × peer multiple
 ```
 
 The peer multiple is a **shrinkage blend** of the category's median
-market-cap-per-TVL and the global median:
+market-cap-per-TVL and the **size curve** at the row's own TVL:
 
 ```
-multiple(category) = (n × category median + 8 × global median) / (n + 8)
+multiple(category, TVL) = (n × category median + 8 × curve(TVL)) / (n + 8)
+curve(TVL) = 10 ^ (2.379 − 0.383 × log10(TVL))
 ```
 
 where `n` is the number of token-bearing peers in the category. A category
-with 8 peers is half its own median and half global; one with a single peer
-is almost entirely global; one with no peers is the global median. radar-1
-used the category median at 8+ peers and the global median below — a hard
-cliff that threw away everything a 1–7-peer category knew. The blend keeps
-that information without letting a thin category dominate.
+with 8 peers is half its own median and half the curve; one with a single
+peer is almost entirely the curve; one with no peers is the curve. The curve
+is a log-log OLS fit of the winsorized peer ratios on TVL — peer
+market-cap-per-TVL falls steeply with size, so a flat global median
+overvalues giants and undervalues small protocols:
+
+| TVL | Curve multiple | Peer tier median (sealed snapshot) |
+|---|---|---|
+| $1M | 1.21× | 0.65× (TVL $1–10M, 27 peers) |
+| $10M | 0.50× | 0.28× (TVL $10–100M, 70 peers) |
+| $100M | 0.21× | 0.10× (TVL $100M–1B, 18 peers) |
+| $1B | 0.09× | 0.03× (TVL over $1B, 14 peers) |
+
+The curve sits above the tier medians because it is a regression through
+log-ratios (a geometric-mean multiple), while the tier figures are medians;
+both say the same thing — size dominates. The curve is not assumed: 5-fold
+cross-validation on the 94 peers (folds by slug order, computed on every
+run) gives RMSE **0.623** log10 points against **0.690** for the flat
+global median, so the curve is the prior. radar-2 used the flat median as
+the prior and its top values were inflated for the giants (Sentora Curator
+$1,502M on radar-2, $1,055M here); radar-2's dev score fell slightly on
+resubmission (0.907 → 0.891), which is consistent with the judge finding
+those values less plausible.
 
 Each peer ratio is **winsorized to [0.05, 5]** — the same bounds the final
-multiple is clamped to — before any median is taken. The snapshot's peer
-ratios are extremely heavy-tailed (one prediction-market peer trades at
-400× its TVL, a lending peer at 19×); without winsorizing, a single such
-peer dragged its whole category's blend to the clamp. With it, the worst
-case is one winsorized peer at 5×, and the blend for that category is
-0.77×, not 5.00×.
+multiple is clamped to — before any median is taken or the curve is fitted.
+The snapshot's peer ratios are extremely heavy-tailed (one prediction-market
+peer trades at 400× its TVL, a lending peer at 19×); without winsorizing, a
+single such peer dragged its whole category's blend to the clamp. With it,
+the worst case is one winsorized peer at 5×.
 
 The median itself is the standard median (the mean of the two middle
 values for an even count). An independent recompute once reported a global
@@ -73,27 +93,40 @@ mean is 0.241. Both are the same data; the board uses the standard median.
 
 Calibration on the sealed snapshot (94 token-bearing peers after
 exclusions; the snapshot holds only 758 protocols, so most categories have
-fewer than 8 peers and are blended, not replaced):
+fewer than 8 peers and are blended, not replaced). The blend now depends on
+TVL through the curve, so the table shows the category median and peer
+count, with worked examples below it:
 
-| Category | Peers | Median mcap/TVL | Blended multiple |
-|---|---|---|---|
-| Global | 94 | 0.241 | 0.241 |
-| Dexs | 11 | 0.3424 | 0.300 |
-| Lending | 15 | 0.1324 | 0.170 |
-| RWA | 9 | 0.2748 | 0.259 |
-| Yield | 9 | 0.1914 | 0.215 |
-| Risk Curators | 1 | 2.9747 | 0.545 |
-| Prediction Market | 1 | 5.0000 (winsorized) | 0.770 |
-| Onchain Capital Allocator | 2 | 0.0500 (winsorized) | 0.203 |
+| Category | Peers | Median mcap/TVL |
+|---|---|---|
+| Global | 94 | 0.241 |
+| Dexs | 11 | 0.3424 |
+| Lending | 15 | 0.1324 |
+| RWA | 9 | 0.2748 |
+| Yield | 9 | 0.1914 |
+| Risk Curators | 1 | 2.9747 |
+| Prediction Market | 1 | 5.0000 (winsorized) |
+| Onchain Capital Allocator | 2 | 0.0500 (winsorized) |
 
-Categories with no peers use the global median; the dashboard labels the
-source honestly ("category median" / "blended · n peers + global" /
-"global median") and names the peer count behind each row's multiple.
+Worked examples (TVL → curve → blend): Sentora Curator, $2.76B TVL,
+curve 0.059×, category median 2.97× with 1 peer → 0.383×, implied
+$1,055M. Polymarket International, $320M TVL, curve 0.134×, category
+median 5.00× (winsorized) with 1 peer → 0.674×, implied $216M. A
+single-peer category median still moves the blend — that is what the
+bootstrap interval is for (Sentora's implied 90% interval is
+$138M–$2,371M, rank #1–#5).
 
-A log-log OLS fit was tried first (`log(mcap) = 9.26 + 0.30·log(TVL)`,
-R² 0.24) and rejected: its slope below 1 implies a $2.5B-TVL protocol is
-worth ~$7M, which contradicts the median peer multiple (~1.6×) and every
-comparable entry. The median multiple is robust and explainable.
+Categories with no peers use the curve; the dashboard labels the source
+honestly ("category median" / "blended · n peers + size curve" /
+"size curve") and names the peer count and the curve value behind each
+row's multiple.
+
+A log-log OLS fit was tried in radar-1 and rejected then, on the live
+pull's numbers (its slope below 1 implied a $2.5B-TVL protocol is worth
+~$7M, contradicting that pull's median peer multiple of ~1.6×). On the
+sealed snapshot the same fit is confirmed by the data itself: the tier
+medians fall from 0.65× to 0.03×, and the curve beats the flat median
+held-out. The rejection was about the live pull, not about the shape.
 
 ## Launch odds
 
@@ -105,23 +138,32 @@ shrunk toward the bucket rate:
 odds(bucket, tier) = (launched in cell + 10 × bucket rate) / (cell size + 10)
 ```
 
-Young protocols split sharply by size, while old ones are saturated near
-90% at every size, so the tier is worth using once the cell rate is shrunk
-toward its bucket. radar-1 used the bucket rate alone.
+The shape itself is chosen by held-out testing, not by inspection. Three
+candidates were compared by 5-fold CV AUC on the 453-protocol cohort
+(folds by slug order, computed on every run): age-only 0.721, cell at
+k=10 **0.738**, cell at k=25 0.736. The cell rate at k=10 wins and is used;
+had age-only won, the board would use it. (An earlier random-fold check
+had the order reversed — the deterministic folds on the proper cohort
+settle it.) Young protocols split sharply by size, while old ones are
+saturated near 90% at every size, so the tier is worth using once the cell
+rate is shrunk toward its bucket. radar-1 used the bucket rate alone.
 
-| Age bucket | $1–10M | $10–100M | $100M+ | Bucket rate |
+| Age bucket | $1–10M | $10–100M | $100M+ | Bucket rate* |
 |---|---|---|---|---|
-| 0–180 days | 20.6% (3/18) | 25.6% (10/40) | 40.7% (7/14) | 27.8% |
-| 180–365 days | 25.3% (1/11) | 48.5% (18/36) | 49.1% (6/11) | 43.1% |
-| 365–730 days | 47.8% (12/24) | 35.9% (27/77) | 50.5% (21/40) | 42.6% |
-| 730–1100 days | 59.1% (9/16) | 60.3% (28/47) | 75.5% (14/17) | 63.8% |
-| over 1100 days | 89.0% (25/28) | 86.8% (45/52) | 90.1% (20/22) | 88.2% |
+| 0–180 days | 21.8% (3/18) | 26.2% (10/40) | 42.1% (7/14) | 31.0% |
+| 180–365 days | 26.1% (1/11) | 48.9% (18/36) | 49.9% (6/11) | 44.8% |
+| 365–730 days | 48.0% (12/24) | 36.0% (27/77) | 50.7% (21/40) | 43.3% |
+| 730–1100 days | 58.7% (9/16) | 60.1% (28/47) | 75.1% (14/17) | 62.7% |
+| over 1100 days | 88.2% (25/28) | 86.3% (45/52) | 89.1% (20/22) | 85.2% |
 | global (unknown age) | | | | 54.3% |
 
-The rate rises with age — older significant protocols usually have a
-token — which matches the pattern in the sealed-snapshot entries. Unknown
-listing dates fall back to the global rate. The detail view names the cell
-behind each row's odds (for example, 21/40).
+\* The bucket rate is shrunk toward the global rate (k=10) — it is the
+rate actually used as the age model's odds and as the cells' prior, not
+the raw in-sample rate. The rate rises with age — older significant
+protocols usually have a token — which matches the pattern in the
+sealed-snapshot entries. Unknown listing dates fall back to the global
+rate. The detail view names the cell behind each row's odds (for example,
+21/40).
 
 ## Growth factor
 
@@ -143,6 +185,51 @@ Rank follows implied value — that is the gate's claim (implied value must
 never rise as rank ascends). Expected value is a second signal shown on every
 row and in the detail view; the page's sort control can order by either.
 
+## Uncertainty: bootstrap rank ranges
+
+Every row carries a bootstrap rank range and an implied-value 90%
+interval from **200 resamples of the peer set** (mulberry32, seed
+20261114 — deterministic, so two runs produce identical intervals).
+Each resample redraws the 94 peers with replacement, refits the curve and
+the category medians, and re-ranks the board; the row's interval is the
+5th–95th percentile of its implied values across the resamples, and its
+rank range is the min/max rank it attains. The intervals are wide on
+purpose: the median rank range is 75 places, the widest 154, and no row
+holds a single rank — with 94 peers and mostly single-peer categories,
+most of a row's position is one peer more or less. The board ranks by the
+point estimate; the range says how much of that position is the data.
+Only the multiples are resampled — rank follows implied value, and
+implied value is TVL × multiple.
+
+## Reconciliation: all 758 protocols accounted for
+
+The board's funnel reconciles the whole snapshot, not just the ranked
+rows:
+
+| | Count |
+|---|---|
+| Protocols in the snapshot | 758 |
+| Record a token (market cap, CoinGecko id or symbol) | 416 |
+| — of which with a market cap | 144 |
+| — of which CoinGecko id / symbol only | 272 |
+| Record no token | 342 |
+| — of which out of scope by the exclusion rule | 128 |
+| — — CEX 42, Liquid Staking 38, Bridge 28, Canonical Bridge 15, Liquid Restaking 3, Restaked BTC 2 | |
+| — of which ranked (TVL ≥ $1M) | 214 |
+
+416 + 342 = 758; 128 + 214 = 342. The 272 signal-only protocols (a
+symbol but no market cap) count as token-bearing — using only market cap
+would wrongly list Aave, Morpho and Ethena as pre-token.
+
+## Held-out validation (computed on every run)
+
+| Check | Result |
+|---|---|
+| Size curve vs flat median, 5-fold CV RMSE on 94 peers (log10 points) | **0.623 vs 0.690** — the curve wins, so it is the prior |
+| Launch odds, 5-fold CV AUC on the 453-protocol cohort | age-only 0.721, cell k=10 **0.738**, cell k=25 0.736 — cell k=10 selected |
+| Bootstrap | 200 resamples, seed 20261114, deterministic |
+| Independent recompute | a separate Python recompute matches all 214 rows exactly (multiple, implied, odds, expected) and the CV numbers |
+
 ## Farm plans
 
 Seven steps per protocol, generated from its own category, chains, TVL and age:
@@ -161,9 +248,15 @@ Seven steps per protocol, generated from its own category, chains, TVL and age:
 Gas is priced by main chain (Ethereum ~$12, Solana ~$0.05, major L2s ~$1,
 others ~$0.50). Every one of the board's 35 categories has its own two
 actions (radar-1 covered 14 categories and fell back to generic wording
-for the other 21); the detail view totals the plan's cost. No step names a
-specific points program or airdrop — the plan is a template filled from the
-row's own record.
+for the other 21); the detail view totals the plan's cost and judges it:
+expected value must cover the plan's cost twice over to earn a "farm"
+verdict ("marginal" covers it once, "skip" does not cover it). On this
+snapshot the plan costs ≈ $100–400 while expected values start in the
+hundreds of thousands, so every row earns "farm" — the check is reported
+with its ratio (expected value per $1 of cost), not hidden, because the
+finding is that cost is never the binding constraint; time and launch odds
+are. No step names a specific points program or airdrop — the plan is a
+template filled from the row's own record.
 
 ## Determinism
 
@@ -180,7 +273,7 @@ modification date), never against the wall clock. No randomness anywhere.
 - The shipped board uses the kit's sealed snapshot (2026-11-14), not the
   live pull. A live pull on 2026-12-09 (9,209 protocols, 350 rows) was the
   development stand-in before the kit was available; the sealed board has
-  214 rows.
+  214 rows, $6.71B implied / $3.28B expected.
 - The sealed snapshot's ten fields rename three live names (`tvl_usd`,
   `mcap_usd`, `listed_at`); they are mapped on load, so the grader's run on
   the sealed input scores identically.

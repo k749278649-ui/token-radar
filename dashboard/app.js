@@ -36,12 +36,18 @@
   var wl = BOARD.watchlist;
   var wlTotal = wl.snapshot_total || wl.count;
   var wlCovered = (wl.snapshot_covered != null ? wl.snapshot_covered : wl.count);
+  var mcv = BOARD.calibration.multiple_cv;
+  var ocv = BOARD.calibration.odds_cv;
+  var ocvSelected = ocv[BOARD.calibration.odds_model_selected === 'cell25' ? 'cell_k25_auc' :
+    BOARD.calibration.odds_model_selected === 'age' ? 'age_auc' : 'cell_k10_auc'];
   stats.innerHTML =
     stat('Protocols ranked', rows.length, 'TVL ≥ $1M, no token') +
     stat('Watchlist', wlCovered + ' / ' + wlTotal, 'snapshot list · covered') +
     stat('Total expected', money(BOARD.totals.expected_usd), 'implied ' + money(BOARD.totals.implied_usd)) +
+    stat('Validation', mcv.curve_rmse_log10.toFixed(2) + ' / ' + ocvSelected.toFixed(2),
+      'curve RMSE · odds AUC · 5-fold CV') +
     stat('Data', esc(BOARD.as_of), 'DefiLlama snapshot') +
-    stat('Model', esc(BOARD.model), 'fitted on this snapshot');
+    stat('Model', esc(BOARD.model), 'size curve · bootstrap');
 
   // Controls.
   var qEl = document.getElementById('q');
@@ -148,13 +154,18 @@
     if (r.peer_multiple_source === 'category') {
       multipleLabel = 'Peer multiple (' + esc(r.category) + ' median · ' + r.peer_count + ' peers)';
     } else if (r.peer_multiple_source === 'blended') {
-      multipleLabel = 'Peer multiple (blended · ' + r.peer_count + ' peer' + (r.peer_count === 1 ? '' : 's') + ' + global)';
+      multipleLabel = 'Peer multiple (blended · ' + r.peer_count + ' peer' + (r.peer_count === 1 ? '' : 's') + ' + size curve)';
     } else {
-      multipleLabel = 'Peer multiple (global median · no peers)';
+      multipleLabel = 'Peer multiple (size curve · no peers)';
     }
     var oddsLabel = 'Launch odds' + (r.odds_bucket ?
       ' (' + esc(r.odds_bucket) + ' · ' + esc(r.odds_tier) + ' · ' + esc(r.odds_cell) + ')' : ' (age unknown · global rate)');
     var farmTotal = r.farm_plan.reduce(function (s, x) { return s + x.cost_usd; }, 0);
+    var verdictText = r.farm_verdict === 'farm' ?
+      'farm — expected value ≈ ' + Number(r.farm_expected_per_cost).toLocaleString('en-US') + '× the plan cost' :
+      r.farm_verdict === 'marginal' ?
+      'marginal — expected value ≈ ' + Number(r.farm_expected_per_cost).toLocaleString('en-US') + '× the plan cost, thin margin' :
+      'skip — expected value does not cover the plan cost';
     detailEl.classList.remove('hidden');
     detailEl.innerHTML =
       '<button class="close" id="close-detail">✕ Close</button>' +
@@ -168,6 +179,8 @@
       '<div class="rowline"><span>TVL</span><span><code>' + money(r.tvl_usd) + '</code></span></div>' +
       '<div class="rowline"><span>' + multipleLabel + '</span><span><code>' + r.peer_multiple.toFixed(2) + '×</code></span></div>' +
       '<div class="rowline"><span>Implied value</span><span><code>' + money(r.implied_usd) + '</code></span></div>' +
+      '<div class="rowline"><span>Implied 90% interval (bootstrap)</span><span><code>' + money(r.implied_lo_usd) + ' – ' + money(r.implied_hi_usd) + '</code></span></div>' +
+      '<div class="rowline"><span>Rank range (bootstrap)</span><span><code>#' + r.rank_lo + ' – #' + r.rank_hi + '</code></span></div>' +
       '<div class="rowline"><span>' + oddsLabel + '</span><span><code>' + pct(r.launch_odds) + '</code></span></div>' +
       '<div class="rowline"><span>Growth factor (7d ' + (r.change_7d == null ? 'n/a' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + ')</span><span><code>' + r.growth_factor.toFixed(2) + '×</code></span></div>' +
       '<div class="rowline"><span><b>Expected</b></span><span><code><b>' + money(r.expected_usd) + '</b></code></span></div>' +
@@ -177,7 +190,8 @@
       r.farm_plan.map(function (s) {
         return '<li>' + esc(s.action) + '<br><span class="cost">≈ $' + s.cost_usd.toFixed(2) + ' · ' + esc(s.time) + '</span></li>';
       }).join('') + '</ol><div class="farm-total">Estimated total ≈ $' + farmTotal.toFixed(2) +
-      ' across 7 steps (plus gas, priced by chain)</div></div>' +
+      ' across 7 steps (plus gas, priced by chain)</div>' +
+      '<div class="farm-total">Verdict: ' + esc(verdictText) + '</div></div>' +
       '<div class="links">' + links + '</div>';
     document.getElementById('close-detail').addEventListener('click', function () {
       selected = null; writeState(); render();
@@ -202,9 +216,12 @@
     });
   });
 
+  var fn = BOARD.funnel;
   document.getElementById('footer').innerHTML =
     'Source: DefiLlama protocols snapshot, as of ' + esc(BOARD.as_of) + ' · Model ' + esc(BOARD.model) +
-    ' · Universe ' + BOARD.universe.toLocaleString('en-US') + ' protocols · “Records no token” is what the ' +
+    ' · Universe ' + BOARD.universe.toLocaleString('en-US') + ' protocols · Reconciled: ' +
+    fn.record_token + ' record a token, ' + fn.rankable_tvl_over_1m + ' ranked, ' +
+    fn.excluded_no_token + ' out of scope (bridges, staking, CEX). “Records no token” is what the ' +
     'snapshot says; a protocol on this board may still have a token its DefiLlama record does not carry. ' +
     'Implied value is this board’s own claim about a launch that may never happen, not a price. ' +
     'Nothing here is investment advice.';

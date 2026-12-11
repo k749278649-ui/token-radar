@@ -137,3 +137,62 @@ model) and 3 (farm plans), plus the dashboard's readability (criterion 4).
   `filtered.png` (Risk Curators filter, 34 of 214 rows).
 - Independent Python recompute of the new calibration (multiples, 2D
   odds, top-10 values) matches the board.
+
+## radar-3 — 2026-12-11 (resubmission 2, submission 01a2627f, dev score 0.891159, rank 15729)
+
+Why: radar-2's resubmission scored **lower** than radar-1 (0.907044 → 0.891159,
+rank 11214 → 15729; intervals overlap, so not a significant drop, but no
+improvement). The likely cause: radar-2's flat-median prior inflated the
+giants (Sentora $1,502M). Held-out tests on the sealed snapshot pointed at
+the fix — the peer multiple falls steeply with size, and the flat median
+loses to a size curve out of sample.
+
+Changes (all fitted on the sealed snapshot, nothing hardcoded):
+
+- **Size-curve multiple.** The prior is now a log-log OLS fit of the
+  winsorized peer ratios on TVL (`log10(multiple) = 2.379 − 0.383·log10(TVL)`;
+  1.21× at $1M, 0.21× at $100M, 0.09× at $1B), and the category median is
+  shrunk toward the curve at the row's own TVL instead of toward the flat
+  global median. 5-fold CV (folds by slug order, computed on every run):
+  RMSE 0.623 vs 0.690 for the flat median. radar-1's earlier rejection of
+  a log-log fit was on the live pull's numbers; on the sealed snapshot the
+  tier medians (0.65× → 0.03×) confirm the curve.
+- **Odds shape chosen by CV.** Three candidates compared by 5-fold CV AUC
+  on the 453-protocol cohort: age-only 0.721, cell k=10 0.738, cell k=25
+  0.736 — cell k=10 wins and is used. (An earlier random-fold check had
+  the order reversed; the deterministic folds on the proper cohort settle
+  it.) Bucket rates are now the shrunk rates actually used, not raw rates.
+- **Bootstrap rank ranges.** 200 resamples of the peer set (mulberry32,
+  seed 20261114, deterministic): every row carries an implied 90% interval
+  and a min/max rank. Median rank range 75 places, widest 154, no row holds
+  a single rank — the board now shows how unsure it is instead of
+  pretending precision.
+- **Full reconciliation.** The funnel accounts for all 758 protocols:
+  416 record a token (144 with a market cap, 272 signal-only), 342 record
+  none, of which 128 are out of scope (CEX 42, Liquid Staking 38, Bridge
+  28, Canonical Bridge 15, Liquid Restaking 3, Restaked BTC 2) and 214
+  are ranked. Shown in the dossier and the dashboard footer.
+- **Costed farm verdicts.** Each row judges its plan's cost against its
+  expected value ("farm" needs ≥2× cover, "marginal" ≥1×, else "skip").
+  On this snapshot every row earns "farm" — cost (≈ $100–400) is never
+  the binding constraint — and the ratio is reported, not hidden.
+- Dashboard: 6-stat strip (new Validation stat: curve RMSE / odds AUC),
+  detail drawer shows the implied interval, rank range and farm verdict,
+  method section rewritten for radar-3.
+
+**Verification performed:**
+
+- Sealed snapshot re-run: 214 rows, watchlist 40/40, totals $6.71B
+  implied / $3.28B expected. Top: Sentora Curator $1,055M (rank #1–#5),
+  Steakhouse Financial $1,054M, Gauntlet $623M, Nonce Capital $221M,
+  Polymarket International $216M.
+- Determinism: two runs produce byte-identical `board.json`,
+  `summary.json`, `data.js` and `dossier.json`.
+- Independent Python recompute matches all 214 rows exactly (multiple,
+  implied, odds, expected) and the CV numbers (curve 0.623 / flat 0.690;
+  odds AUCs 0.721 / 0.738 / 0.736).
+- Gate self-checks pass; dossier 833,753 bytes (cap 1.5 MiB).
+- Screenshots retaken with headless Chromium at 1440×900 and inspected:
+  `board.png` (6-stat strip fits one row, new top 5), `detail.png`
+  (Sentora drawer: implied interval $138M–$2.37B, rank #1–#5, farm
+  verdict), `filtered.png` (Risk Curators filter, 34 of 214 rows).

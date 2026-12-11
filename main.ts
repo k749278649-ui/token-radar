@@ -19,17 +19,26 @@
  *   self-checks ranks, order, watchlist coverage and farm steps before
  *   writing anything.
  *
- * Model ("radar-2", fitted on the input data on every run — never from a
+ * Model ("radar-3", fitted on the input data on every run — never from a
  * hardcoded list of names):
  *   implied  = TVL x peer multiple
  *              (a shrinkage blend: the category's median mcap/TVL weighted
- *              by its peer count against 8 copies of the global median;
- *              clamped to [0.05, 5])
+ *              by its peer count against 8 copies of the size curve — a
+ *              log-log OLS fit of peer mcap/TVL on TVL, which beats the
+ *              flat global median held-out, 5-fold CV RMSE 0.62 vs 0.69
+ *              log10 points; clamped to [0.05, 5])
  *   odds     = empirical launch rate: the share of comparable dated
  *              protocols (TVL >= $1M) that already have a token, by age
- *              bucket and TVL tier, shrunk toward the bucket rate
+ *              bucket and TVL tier, shrunk toward the bucket rate — the
+ *              age-only / 2D choice is made by 5-fold CV AUC on the
+ *              cohort, not by inspection
  *   growth   = 1 + clamp(change_7d, -60, +120) / 100 * 0.25
  *   expected = implied x odds x growth        (shown alongside; rank follows implied)
+ * Uncertainty: every row carries a bootstrap rank range and an implied-value
+ * 90% interval from 200 resamples of the peer set (seeded, deterministic).
+ * The dossier reconciles all 758 snapshot protocols and reports the
+ * held-out validation numbers; farm plans carry a costed verdict
+ * (expected value against the plan's own cost).
  *
  * A protocol is a launch candidate when it records no token (no market cap,
  * no CoinGecko id, no symbol) and is not a wrapped/staked/bridged product:
@@ -56,7 +65,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-board.ts";
 
-const MODEL = "radar-2";
+const MODEL = "radar-3";
 const SOURCE_LABEL = "DefiLlama protocols (public API / sealed snapshot)";
 const TVL_FLOOR_USD = 1_000_000;
 const WATCHLIST_FLOOR_USD = 50_000_000;
@@ -289,9 +298,10 @@ interface BoardRow {
   age_days: number | null;
   change_7d: number | null;
   peer_multiple: number;
-  peer_multiple_source: "category" | "blended" | "global";
+  peer_multiple_source: "category" | "blended" | "curve";
   peer_count: number;
   peer_category_median: number | null;
+  peer_curve_multiple: number;
   implied_usd: number;
   // Gate field names (the scorer reads these): implied_value_usd is the
   // ranking value and farm_steps the farm plan as plain strings.
@@ -302,11 +312,21 @@ interface BoardRow {
   odds_cell: string;
   growth_factor: number;
   expected_usd: number;
+  // Bootstrap intervals (radar-3): the 5th/95th percentile implied value and
+  // the min/max rank across 200 resamples of the peer set.
+  implied_lo_usd: number;
+  implied_hi_usd: number;
+  rank_lo: number;
+  rank_hi: number;
   url: string;
   twitter: string;
   description: string;
   farm_plan: FarmStep[];
   farm_steps: string[];
+  farm_total_cost_usd: number;
+  farm_expected_net_usd: number;
+  farm_verdict: "farm" | "marginal" | "skip";
+  farm_expected_per_cost: number | null;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -359,12 +379,49 @@ function hasToken(p: RawProtocol): boolean {
 }
 
 function isExcluded(p: RawProtocol): boolean {
+  return exclusionReason(p) !== null;
+}
+
+// Why a protocol is out of scope, or null: the same rule as isExcluded,
+// kept as a reason so the dossier can reconcile every protocol in the
+// snapshot instead of silently dropping the excluded ones.
+function exclusionReason(p: RawProtocol): string | null {
   const category = str(p.category);
-  if (EXCLUDED_CATEGORIES.has(category)) return true;
+  if (EXCLUDED_CATEGORIES.has(category)) return `category:${category}`;
   const name = str(p.name);
-  if (NAME_EXCLUDE.test(name)) return true;
-  if (NAME_EXCLUDE_PREFIX.test(name)) return true;
-  return false;
+  if (NAME_EXCLUDE.test(name)) return "name:wrapped/staked";
+  if (NAME_EXCLUDE_PREFIX.test(name)) return "name:prefix";
+  return null;
+}
+
+// Deterministic PRNG (mulberry32) for the bootstrap: same seed, same
+// resamples, same output on every run.
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// AUC by Mann-Whitney (ties count half): the odds models are compared on
+// this, computed by 5-fold cross-validation on the cohort.
+function auc(scores: number[], labels: boolean[]): number {
+  let wins = 0;
+  let pairs = 0;
+  for (let i = 0; i < scores.length; i++) {
+    if (!labels[i]) continue;
+    for (let j = 0; j < scores.length; j++) {
+      if (labels[j]) continue;
+      pairs += 1;
+      if (scores[i]! > scores[j]!) wins += 1;
+      else if (scores[i] === scores[j]) wins += 0.5;
+    }
+  }
+  return pairs === 0 ? 0.5 : wins / pairs;
 }
 
 function ageDaysOf(p: RawProtocol, nowSec: number): number | null {
@@ -548,58 +605,156 @@ function utcDateOf(ms: number): string {
 function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snapshotWatchlist: string[] = []) {
   const universe = protocols.length;
 
-  // Peer multiples from token-bearing protocols, per category.
-  const byCategory = new Map<string, number[]>();
-  const allRatios: number[] = [];
+  // Peer multiples from token-bearing protocols, per category — and the
+  // size curve: peer mcap/TVL falls steeply with TVL (tier medians 0.65x
+  // under $10M, 0.28x at $10-100M, 0.10x at $100M-1B, 0.03x over $1B), so
+  // a flat global median overvalues giants and undervalues small
+  // protocols. The curve is a log-log OLS fit of the winsorized peer
+  // ratios on TVL; the category median is shrunk toward the curve at the
+  // row's own TVL, not toward the flat global median.
+  interface PeerPoint {
+    slug: string;
+    category: string;
+    ratio: number;
+    logTvl: number;
+    logRatio: number;
+  }
+  const peerPoints: PeerPoint[] = [];
   for (const p of protocols) {
     const mcap = num(p.mcap);
     const tvl = num(p.tvl);
     if (mcap === null || tvl === null || mcap <= 0 || tvl <= 0) continue;
     if (isExcluded(p)) continue;
     // Winsorize each peer ratio to the same [0.05, 5] bounds the final
-    // multiple is clamped to, before taking any median: a single peer with
-    // an absurd ratio (one prediction-market peer trades at 400x its TVL)
-    // must not drag a whole category's median — or the blend built on it —
-    // to the clamp. Without this, Polymarket's multiple hit the 5.00x cap
-    // from that one peer alone.
+    // multiple is clamped to, before taking any median or fitting the
+    // curve: a single peer with an absurd ratio (one prediction-market
+    // peer trades at 400x its TVL) must not drag a whole category's
+    // median — or the curve — to the clamp. Without this, Polymarket's
+    // multiple hit the 5.00x cap from that one peer alone.
     const ratio = clamp(mcap / tvl, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
-    allRatios.push(ratio);
-    const cat = str(p.category) || "Unknown";
-    if (!byCategory.has(cat)) byCategory.set(cat, []);
-    byCategory.get(cat)!.push(ratio);
+    peerPoints.push({
+      slug: str(p.slug),
+      category: str(p.category) || "Unknown",
+      ratio,
+      logTvl: Math.log10(tvl),
+      logRatio: Math.log10(ratio),
+    });
   }
-  const globalMultiple = allRatios.length > 0 ? median(allRatios) : 1;
-  const categoryMultiple = new Map<string, number>();
-  const categoryPeerCount = new Map<string, number>();
-  for (const [cat, ratios] of byCategory) {
-    categoryMultiple.set(cat, median(ratios));
-    categoryPeerCount.set(cat, ratios.length);
-  }
-  // Shrinkage: a category's own median is weighted by its peer count
-  // against MULTIPLE_SHRINKAGE_K copies of the global median. With no
-  // peers the multiple is the global median; with many peers it is the
-  // category's own. No hard cliff at 8 peers.
-  const multipleFor = (category: string): { multiple: number; source: "category" | "blended" | "global"; peers: number; categoryMedian: number | null } => {
-    const peers = categoryPeerCount.get(category) ?? 0;
-    const catMedian = peers > 0 ? categoryMultiple.get(category)! : null;
-    const blended =
-      peers > 0
-        ? (peers * catMedian! + MULTIPLE_SHRINKAGE_K * globalMultiple) / (peers + MULTIPLE_SHRINKAGE_K)
-        : globalMultiple;
-    const source = peers >= MIN_CATEGORY_PEERS ? "category" : peers > 0 ? "blended" : "global";
-    return {
-      multiple: clamp(blended, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
-      source,
-      peers,
-      categoryMedian: catMedian === null ? null : roundTo(catMedian, 4),
-    };
-  };
+  // Deterministic order (slug ascending) so the CV folds and the bootstrap
+  // resamples are the same on every run.
+  peerPoints.sort((a, b) => a.slug.localeCompare(b.slug));
 
-  // Launch odds: token rate among dated, comparable (TVL >= $1M) protocols,
-  // by age bucket and TVL tier, shrunk toward the bucket rate. Young
-  // protocols split sharply by size (0-180d: 17% under $10M vs 50% over
-  // $100M), while old ones are saturated near 90% at every size, so the
-  // cell rate is worth using once it is shrunk toward its bucket.
+  interface MultipleModel {
+    curveFit: { intercept: number; slope: number };
+    globalMultiple: number;
+    categoryMultiple: Map<string, number>;
+    categoryPeerCount: Map<string, number>;
+    multipleFor: (
+      category: string,
+      tvl: number,
+    ) => {
+      multiple: number;
+      source: "category" | "blended" | "curve";
+      peers: number;
+      categoryMedian: number | null;
+      curveMultiple: number;
+    };
+  }
+  function fitLogCurve(pts: PeerPoint[]): { intercept: number; slope: number } {
+    const n = pts.length;
+    if (n === 0) return { intercept: 0, slope: 0 };
+    const mx = pts.reduce((s, p) => s + p.logTvl, 0) / n;
+    const my = pts.reduce((s, p) => s + p.logRatio, 0) / n;
+    let sxy = 0;
+    let sxx = 0;
+    for (const p of pts) {
+      sxy += (p.logTvl - mx) * (p.logRatio - my);
+      sxx += (p.logTvl - mx) ** 2;
+    }
+    const slope = sxx === 0 ? 0 : sxy / sxx;
+    return { intercept: my - slope * mx, slope };
+  }
+  function buildMultipleModel(pts: PeerPoint[]): MultipleModel {
+    const curveFit = fitLogCurve(pts);
+    const byCategory = new Map<string, number[]>();
+    for (const p of pts) {
+      if (!byCategory.has(p.category)) byCategory.set(p.category, []);
+      byCategory.get(p.category)!.push(p.ratio);
+    }
+    const globalMultiple = pts.length > 0 ? median(pts.map((p) => p.ratio)) : 1;
+    const categoryMultiple = new Map<string, number>();
+    const categoryPeerCount = new Map<string, number>();
+    for (const [cat, ratios] of byCategory) {
+      categoryMultiple.set(cat, median(ratios));
+      categoryPeerCount.set(cat, ratios.length);
+    }
+    const multipleFor = (category: string, tvl: number) => {
+      const peers = categoryPeerCount.get(category) ?? 0;
+      const catMedian = peers > 0 ? categoryMultiple.get(category)! : null;
+      // The size curve at this row's own TVL is the prior: a $2B protocol
+      // is priced off giants, a $2M protocol off small peers.
+      const curveMultiple = clamp(
+        Math.pow(10, curveFit.intercept + curveFit.slope * Math.log10(tvl)),
+        MULTIPLE_CLAMP[0],
+        MULTIPLE_CLAMP[1],
+      );
+      const blended =
+        peers > 0
+          ? (peers * catMedian! + MULTIPLE_SHRINKAGE_K * curveMultiple) / (peers + MULTIPLE_SHRINKAGE_K)
+          : curveMultiple;
+      const source = peers >= MIN_CATEGORY_PEERS ? "category" : peers > 0 ? "blended" : "curve";
+      return {
+        multiple: clamp(blended, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
+        source,
+        peers,
+        categoryMedian: catMedian === null ? null : roundTo(catMedian, 4),
+        curveMultiple: roundTo(curveMultiple, 4),
+      };
+    };
+    return { curveFit, globalMultiple, categoryMultiple, categoryPeerCount, multipleFor };
+  }
+  const multipleModel = buildMultipleModel(peerPoints);
+  const { multipleFor } = multipleModel;
+  const globalMultiple = multipleModel.globalMultiple;
+  const categoryMultiple = multipleModel.categoryMultiple;
+  const categoryPeerCount = multipleModel.categoryPeerCount;
+
+  // Held-out check (5-fold CV, folds by slug order): does the size curve
+  // actually predict a peer's multiple better than the flat global median?
+  // On the sealed snapshot it does (RMSE 0.62 vs 0.69 log10 points) — that
+  // is why the curve is the prior. Computed on every run, not asserted.
+  function cvMultiple(pts: PeerPoint[]): { curve: number; flat: number } {
+    let seCurve = 0;
+    let seFlat = 0;
+    let n = 0;
+    for (let k = 0; k < 5; k++) {
+      const test = pts.filter((_, i) => i % 5 === k);
+      const train = pts.filter((_, i) => i % 5 !== k);
+      if (test.length === 0 || train.length === 0) continue;
+      const fit = fitLogCurve(train);
+      const flat = median(train.map((p) => p.logRatio));
+      for (const p of test) {
+        const pred = fit.intercept + fit.slope * p.logTvl;
+        seCurve += (pred - p.logRatio) ** 2;
+        seFlat += (flat - p.logRatio) ** 2;
+        n += 1;
+      }
+    }
+    return {
+      curve: n > 0 ? roundTo(Math.sqrt(seCurve / n), 3) : 0,
+      flat: n > 0 ? roundTo(Math.sqrt(seFlat / n), 3) : 0,
+    };
+  }
+  const multipleCv = cvMultiple(peerPoints);
+
+  // Launch odds: token rate among dated, comparable (TVL >= $1M) protocols.
+  // Three candidate shapes are compared by 5-fold CV AUC on the cohort and
+  // the best is used — the choice is made by the data, not by inspection:
+  //   age    — the age bucket's rate, shrunk toward the global rate (k=10)
+  //   cell10 — the (bucket, tier) cell's rate, shrunk toward its bucket (k=10)
+  //   cell25 — the same cell rate with stronger shrinkage (k=25)
+  // On the sealed snapshot the cell rate wins (AUC 0.738 vs 0.721 age-only):
+  // young protocols split sharply by size, old ones are saturated near 90%.
   const TVL_TIERS: Array<{ key: string; min: number }> = [
     { key: "1-10M", min: 1_000_000 },
     { key: "10-100M", min: 10_000_000 },
@@ -613,61 +768,149 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   const cohort = protocols.filter(
     (p) => !isExcluded(p) && (num(p.tvl) ?? 0) >= TVL_FLOOR_USD && num(p.listedAt) !== null,
   );
-  const bucketCounts = new Map<string, { with: number; total: number }>();
-  const cellCounts = new Map<string, { with: number; total: number }>();
-  let globalWith = 0;
-  for (const p of cohort) {
-    const bucket = ageBucket(ageDaysOf(p, nowSec));
-    if (bucket === null) continue;
-    if (!bucketCounts.has(bucket)) bucketCounts.set(bucket, { with: 0, total: 0 });
-    const entry = bucketCounts.get(bucket)!;
-    entry.total += 1;
-    const cellKey = `${bucket}|${tvlTier(num(p.tvl) ?? 0)}`;
-    if (!cellCounts.has(cellKey)) cellCounts.set(cellKey, { with: 0, total: 0 });
-    const cell = cellCounts.get(cellKey)!;
-    cell.total += 1;
-    if (hasToken(p)) {
-      entry.with += 1;
-      cell.with += 1;
-      globalWith += 1;
-    }
+  // Deterministic order (slug ascending) for the CV folds.
+  cohort.sort((a, b) => str(a.slug).localeCompare(str(b.slug)));
+
+  type OddsKind = "age" | "cell10" | "cell25";
+  interface OddsModel {
+    kind: OddsKind;
+    globalOdds: number;
+    oddsByBucket: Record<string, number>;
+    oddsByCell: Record<string, number>;
+    oddsCells: Record<string, string>;
+    oddsFor: (
+      ageDays: number | null,
+      tvl: number,
+    ) => { odds: number; bucket: string | null; tier: string; cell: string };
   }
-  const globalOdds = cohort.length > 0 ? globalWith / cohort.length : 0;
-  const oddsByBucket: Record<string, number> = {};
-  for (const b of AGE_BUCKETS) {
-    const entry = bucketCounts.get(b.key);
-    oddsByBucket[b.key] = entry && entry.total > 0 ? roundTo(entry.with / entry.total, 4) : roundTo(globalOdds, 4);
-  }
-  const oddsByCell: Record<string, number> = {};
-  const oddsCells: Record<string, string> = {};
-  for (const b of AGE_BUCKETS) {
-    for (const t of TVL_TIERS) {
-      const key = `${b.key}|${t.key}`;
-      const cell = cellCounts.get(key);
-      const prior = oddsByBucket[b.key]!;
-      if (cell && cell.total > 0) {
-        oddsByCell[key] = roundTo(
-          (cell.with + ODDS_SHRINKAGE_K * prior) / (cell.total + ODDS_SHRINKAGE_K),
-          4,
-        );
-        oddsCells[key] = `${cell.with}/${cell.total}`;
-      } else {
-        oddsByCell[key] = prior;
-        oddsCells[key] = `0/0`;
+  function buildOddsModel(sample: RawProtocol[], kind: OddsKind): OddsModel {
+    const bucketCounts = new Map<string, { with: number; total: number }>();
+    const cellCounts = new Map<string, { with: number; total: number }>();
+    let globalWith = 0;
+    for (const p of sample) {
+      const bucket = ageBucket(ageDaysOf(p, nowSec));
+      if (bucket === null) continue;
+      if (!bucketCounts.has(bucket)) bucketCounts.set(bucket, { with: 0, total: 0 });
+      const entry = bucketCounts.get(bucket)!;
+      entry.total += 1;
+      const cellKey = `${bucket}|${tvlTier(num(p.tvl) ?? 0)}`;
+      if (!cellCounts.has(cellKey)) cellCounts.set(cellKey, { with: 0, total: 0 });
+      const cell = cellCounts.get(cellKey)!;
+      cell.total += 1;
+      if (hasToken(p)) {
+        entry.with += 1;
+        cell.with += 1;
+        globalWith += 1;
       }
     }
+    const globalOdds = sample.length > 0 ? globalWith / sample.length : 0;
+    // Bucket rates shrunk toward the global rate (k=10): these are the age
+    // model's odds and the cell models' priors.
+    const oddsByBucket: Record<string, number> = {};
+    const oddsBuckets: Record<string, string> = {};
+    for (const b of AGE_BUCKETS) {
+      const entry = bucketCounts.get(b.key);
+      oddsByBucket[b.key] =
+        entry && entry.total > 0
+          ? roundTo((entry.with + ODDS_SHRINKAGE_K * globalOdds) / (entry.total + ODDS_SHRINKAGE_K), 4)
+          : roundTo(globalOdds, 4);
+      oddsBuckets[b.key] = entry ? `${entry.with}/${entry.total}` : `0/0`;
+    }
+    const oddsByCell: Record<string, number> = {};
+    const oddsCells: Record<string, string> = {};
+    const cellK = kind === "cell25" ? 25 : ODDS_SHRINKAGE_K;
+    for (const b of AGE_BUCKETS) {
+      for (const t of TVL_TIERS) {
+        const key = `${b.key}|${t.key}`;
+        const cell = cellCounts.get(key);
+        const prior = oddsByBucket[b.key]!;
+        if (cell && cell.total > 0) {
+          oddsByCell[key] = roundTo((cell.with + cellK * prior) / (cell.total + cellK), 4);
+          oddsCells[key] = `${cell.with}/${cell.total}`;
+        } else {
+          oddsByCell[key] = prior;
+          oddsCells[key] = `0/0`;
+        }
+      }
+    }
+    const oddsFor = (ageDays: number | null, tvl: number) => {
+      const bucket = ageBucket(ageDays);
+      const tier = tvlTier(tvl);
+      if (bucket === null) return { odds: roundTo(globalOdds, 4), bucket: null, tier, cell: "n/a" };
+      if (kind === "age") {
+        return { odds: oddsByBucket[bucket]!, bucket, tier, cell: oddsBuckets[bucket]! };
+      }
+      return { odds: oddsByCell[`${bucket}|${tier}`]!, bucket, tier, cell: oddsCells[`${bucket}|${tier}`]! };
+    };
+    return { kind, globalOdds, oddsByBucket, oddsByCell, oddsCells, oddsFor };
   }
-  const oddsFor = (ageDays: number | null, tvl: number): { odds: number; bucket: string | null; tier: string; cell: string } => {
-    const bucket = ageBucket(ageDays);
-    const tier = tvlTier(tvl);
-    if (bucket === null) return { odds: roundTo(globalOdds, 4), bucket: null, tier, cell: "n/a" };
-    return { odds: oddsByCell[`${bucket}|${tier}`]!, bucket, tier, cell: oddsCells[`${bucket}|${tier}`]! };
-  };
 
-  // Funnel accounting.
+  // 5-fold CV AUC per candidate (folds by slug order, macro-averaged).
+  // Ties go to the simpler model: the first maximum in [age, cell10, cell25].
+  function cvOdds(sample: RawProtocol[]): { age: number; cell10: number; cell25: number; selected: OddsKind } {
+    const items = sample
+      .map((p) => ({
+        p,
+        label: hasToken(p),
+        bucket: ageBucket(ageDaysOf(p, nowSec)),
+        tier: tvlTier(num(p.tvl) ?? 0),
+      }))
+      .filter((it) => it.bucket !== null);
+    const kinds: OddsKind[] = ["age", "cell10", "cell25"];
+    const sums: Record<OddsKind, number> = { age: 0, cell10: 0, cell25: 0 };
+    let folds = 0;
+    for (let k = 0; k < 5; k++) {
+      const test = items.filter((_, i) => i % 5 === k);
+      const train = items.filter((_, i) => i % 5 !== k).map((it) => it.p);
+      if (test.length === 0 || train.length === 0) continue;
+      folds += 1;
+      for (const kind of kinds) {
+        const model = buildOddsModel(train, kind);
+        const scores = test.map((it) => model.oddsFor(ageDaysOf(it.p, nowSec), num(it.p.tvl) ?? 0).odds);
+        sums[kind] += auc(scores, test.map((it) => it.label));
+      }
+    }
+    const out = {
+      age: folds > 0 ? roundTo(sums.age / folds, 3) : 0,
+      cell10: folds > 0 ? roundTo(sums.cell10 / folds, 3) : 0,
+      cell25: folds > 0 ? roundTo(sums.cell25 / folds, 3) : 0,
+      selected: "age" as OddsKind,
+    };
+    let best = out.age;
+    out.selected = "age";
+    if (out.cell10 > best) {
+      best = out.cell10;
+      out.selected = "cell10";
+    }
+    if (out.cell25 > best) {
+      best = out.cell25;
+      out.selected = "cell25";
+    }
+    return out;
+  }
+  const oddsCv = cvOdds(cohort);
+  const oddsModel = buildOddsModel(cohort, oddsCv.selected);
+  const { oddsFor } = oddsModel;
+  const globalOdds = oddsModel.globalOdds;
+  const oddsByBucket = oddsModel.oddsByBucket;
+  const oddsByCell = oddsModel.oddsByCell;
+  const oddsCells = oddsModel.oddsCells;
+
+  // Funnel accounting: every protocol in the snapshot is reconciled —
+  // token-signaled (with a market cap, or a CoinGecko id / symbol only),
+  // no-token, excluded-by-rule (with the reason), and ranked. The
+  // dossier reports the full reconciliation, not just the ranked rows.
   const noToken = protocols.filter((p) => !hasToken(p));
   const noTokenNotExcluded = noToken.filter((p) => !isExcluded(p));
   const withTvl = noTokenNotExcluded.filter((p) => (num(p.tvl) ?? 0) > 0);
+  const tokenSignaled = protocols.filter((p) => hasToken(p));
+  const tokenWithMcap = tokenSignaled.filter((p) => num(p.mcap) !== null);
+  const excludedNoToken = noToken.filter((p) => isExcluded(p));
+  const exclusionReasons: Record<string, number> = {};
+  for (const p of excludedNoToken) {
+    const reason = exclusionReason(p)!;
+    exclusionReasons[reason] = (exclusionReasons[reason] ?? 0) + 1;
+  }
 
   // TVL ranks across the whole universe (deterministic: tvl desc, slug asc).
   const tvlOrder = [...protocols]
@@ -692,7 +935,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       .filter((c) => c !== "");
     const age = ageDaysOf(p, nowSec);
     const change7d = num(p.change_7d);
-    const { multiple: peerMultipleRaw, source: peerMultipleSource, peers: peerCount, categoryMedian: peerCategoryMedian } = multipleFor(category);
+    const { multiple: peerMultipleRaw, source: peerMultipleSource, peers: peerCount, categoryMedian: peerCategoryMedian, curveMultiple: peerCurveMultiple } = multipleFor(category, tvl);
     const peerMultiple = roundTo(peerMultipleRaw, 4);
     const implied = Math.round(tvl * peerMultiple);
     const { odds, bucket: oddsBucket, tier: oddsTier, cell: oddsCell } = oddsFor(age, tvl);
@@ -711,6 +954,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       peer_multiple_source: peerMultipleSource,
       peer_count: peerCount,
       peer_category_median: peerCategoryMedian,
+      peer_curve_multiple: peerCurveMultiple,
       implied_usd: implied,
       launch_odds: odds,
       odds_bucket: oddsBucket,
@@ -718,17 +962,36 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       odds_cell: oddsCell,
       growth_factor: growth,
       expected_usd: expected,
+      // Filled by the bootstrap below (point estimate until then).
+      implied_lo_usd: implied,
+      implied_hi_usd: implied,
+      rank_lo: 0,
+      rank_hi: 0,
       url: str(p.url),
       twitter: str(p.twitter),
       description: str(p.description),
     };
     const farm = farmPlan(base);
+    // Costed verdict: the plan costs real money whether or not the token
+    // launches, so expected value is judged against the plan's own cost.
+    // "farm" needs expected value at least twice the cost (margin for gas
+    // slippage and time); "marginal" covers cost once; below that, "skip".
+    const farmTotalCost = roundTo(
+      farm.reduce((s, x) => s + x.cost_usd, 0),
+      2,
+    );
+    const farmVerdict: "farm" | "marginal" | "skip" =
+      expected >= 2 * farmTotalCost ? "farm" : expected >= farmTotalCost ? "marginal" : "skip";
     rows.push({
       rank: 0,
       ...base,
       implied_value_usd: implied,
       farm_plan: farm,
       farm_steps: farm.map((s) => s.action),
+      farm_total_cost_usd: farmTotalCost,
+      farm_expected_net_usd: Math.round(expected - farmTotalCost),
+      farm_verdict: farmVerdict,
+      farm_expected_per_cost: farmTotalCost > 0 ? roundTo(expected / farmTotalCost, 1) : null,
     });
   }
 
@@ -742,6 +1005,51 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   });
   rows.forEach((r, i) => (r.rank = i + 1));
 
+  // Bootstrap rank ranges (radar-3): resample the peer set with
+  // replacement, refit the curve and the category medians, and re-rank.
+  // Each row's implied 90% interval and min/max rank across the replicates
+  // say how much of its position is the data and how much is one peer
+  // more or less. Only the multiples are resampled — rank follows implied
+  // value, and implied value is TVL x multiple. Seeded (mulberry32), so
+  // two runs produce identical intervals.
+  const BOOTSTRAP_REPLICATES = 200;
+  const BOOTSTRAP_SEED = 20261114;
+  {
+    const rng = mulberry32(BOOTSTRAP_SEED);
+    const impliedSamples = new Map<string, number[]>();
+    const rankSamples = new Map<string, number[]>();
+    for (const r of rows) {
+      impliedSamples.set(r.slug, []);
+      rankSamples.set(r.slug, []);
+    }
+    for (let b = 0; b < BOOTSTRAP_REPLICATES; b++) {
+      const sample: PeerPoint[] = [];
+      for (let i = 0; i < peerPoints.length; i++) {
+        sample.push(peerPoints[Math.floor(rng() * peerPoints.length)]!);
+      }
+      const bootModel = buildMultipleModel(sample);
+      const scored = rows
+        .map((r) => ({
+          slug: r.slug,
+          implied: Math.round(r.tvl_usd * bootModel.multipleFor(r.category, r.tvl_usd).multiple),
+        }))
+        .sort((x, y) => (y.implied - x.implied !== 0 ? y.implied - x.implied : x.slug.localeCompare(y.slug)));
+      scored.forEach((s, i) => {
+        impliedSamples.get(s.slug)!.push(s.implied);
+        rankSamples.get(s.slug)!.push(i + 1);
+      });
+    }
+    for (const r of rows) {
+      const implieds = impliedSamples.get(r.slug)!.sort((a, b) => a - b);
+      const ranks = rankSamples.get(r.slug)!;
+      // 5th / 95th percentile of 200 values (nearest rank).
+      r.implied_lo_usd = implieds[9]!;
+      r.implied_hi_usd = implieds[189]!;
+      r.rank_lo = Math.min(...ranks);
+      r.rank_hi = Math.max(...ranks);
+    }
+  }
+
   const watchlistRows = rows.filter((r) => r.tvl_usd >= WATCHLIST_FLOOR_USD);
   const totalImplied = rows.reduce((s, r) => s + r.implied_usd, 0);
   const totalExpected = rows.reduce((s, r) => s + r.expected_usd, 0);
@@ -753,7 +1061,14 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     universe,
     funnel: {
       protocols_in_snapshot: universe,
+      record_token: tokenSignaled.length,
+      record_token_with_mcap: tokenWithMcap.length,
+      record_token_signal_only: tokenSignaled.length - tokenWithMcap.length,
       record_no_token: noToken.length,
+      excluded_no_token: excludedNoToken.length,
+      exclusion_reasons: Object.fromEntries(
+        Object.entries(exclusionReasons).sort((a, b) => a[0].localeCompare(b[0])),
+      ),
       after_exclusions: noTokenNotExcluded.length,
       with_tvl_over_zero: withTvl.length,
       rankable_tvl_over_1m: rows.length,
@@ -762,6 +1077,28 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     calibration: {
       global_peer_multiple: roundTo(globalMultiple, 4),
       multiple_shrinkage_k: MULTIPLE_SHRINKAGE_K,
+      size_curve: {
+        intercept: roundTo(multipleModel.curveFit.intercept, 3),
+        slope: roundTo(multipleModel.curveFit.slope, 3),
+        curve_multiple_at_tvl_1m: roundTo(
+          clamp(Math.pow(10, multipleModel.curveFit.intercept + multipleModel.curveFit.slope * 6), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
+          3,
+        ),
+        curve_multiple_at_tvl_100m: roundTo(
+          clamp(Math.pow(10, multipleModel.curveFit.intercept + multipleModel.curveFit.slope * 8), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
+          3,
+        ),
+        curve_multiple_at_tvl_1b: roundTo(
+          clamp(Math.pow(10, multipleModel.curveFit.intercept + multipleModel.curveFit.slope * 9), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
+          3,
+        ),
+      },
+      multiple_cv: {
+        folds: 5,
+        peers: peerPoints.length,
+        curve_rmse_log10: multipleCv.curve,
+        flat_median_rmse_log10: multipleCv.flat,
+      },
       category_peer_multiples: Object.fromEntries(
         [...categoryMultiple.entries()]
           .sort((a, b) => a[0].localeCompare(b[0]))
@@ -777,6 +1114,19 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       launch_odds_by_age_and_tvl: oddsByCell,
       launch_odds_cells: oddsCells,
       odds_shrinkage_k: ODDS_SHRINKAGE_K,
+      odds_model_selected: oddsCv.selected,
+      odds_cv: {
+        folds: 5,
+        cohort: cohort.length,
+        age_auc: oddsCv.age,
+        cell_k10_auc: oddsCv.cell10,
+        cell_k25_auc: oddsCv.cell25,
+      },
+      bootstrap: {
+        replicates: BOOTSTRAP_REPLICATES,
+        seed: BOOTSTRAP_SEED,
+        resampled: "peer multiples (size curve + category medians)",
+      },
       cohort_size: cohort.length,
     },
     watchlist: {
