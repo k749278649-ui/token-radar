@@ -690,3 +690,43 @@ farm economics, 7 odds CV AUCs, blend sweep, walk-forward, Brier
 headless shell and visually checked (board/filtered 1440×1050,
 detail 1440×1400, integrity strip shows Blend k=8). No git operations,
 no bundle, no submission from this copy.
+
+## Round 8 (2026-12-12) — hinge-age peer curve, farm scenarios, evidence-first dashboard
+
+Built in parallel with the round-7 submission in a separate copy
+(`token-radar-r8/`, based on the verified round-7 k=8 variant); the original
+repository and the r7k8 copy were not touched. No git, no bundle, no
+submission from this copy.
+
+- **Model:** peer curve gains hinge age (ridge λ=1 on [1, log10 TVL−8,
+  max(age−1,0), max(age−2,0)], median-age imputation for missing age);
+  k=8 arithmetic blend kept. Blend k=8 5-fold RMSE 0.6359 vs 0.6409
+  size-only. Totals $7.25B implied / $3.40B expected; top-5 order unchanged
+  (Sentora $1,114M, Steakhouse $1,063M, Gauntlet $631M, Nonce $250M,
+  Polymarket $216M). Log-space pooling and arbitrary odds caps tested and
+  rejected (recorded in dossier); odds relabelled lifetime propensity with
+  bands.
+- **Farm:** bounded allocation scenarios (expected × 5/10/20% pool ×
+  √(capital/TVL)) plus linear downside per row; 214 unique protocol-specific
+  seven-step plans; verdicts 34 priority / 131 farm / 46 watch / 3 skip;
+  budget/hours planner (greedy by scenario net/hour, position/category/chain
+  caps; default $2,000/20h → 9 positions, $2,000 deployed, 19.08h).
+- **Presentation:** evidence-first cover (funnel 758→342→214→62, opportunity
+  map, top-10 rows), detail with complete plan, planner and method/evidence
+  views (94-peer scatter + curve, calibration deciles, top-10 rank
+  dumbbells, validation table); compare ≤3, shortlist, range filters, CSV
+  export, URL state. `dashboard/00-method.md` leads the dossier text
+  (57,813 of 65,536 bytes). Four screenshots (board/detail/planner/method,
+  JPEG q80, visually checked).
+- **Verification:** sealed re-run 214 rows, watchlist 40/40 (62/62 at $50M);
+  triple-run byte-identical board/summary/data/dossier; independent Python
+  recompute from the snapshot 0 mismatches (hinge curve, blend/walk-forward
+  CV, logistic4 weights/AUCs/Brier/deciles, all 214 rows incl. bootstrap
+  intervals, scenario fields, verdicts, plan cost/hour sums); gates pass;
+  dossier 1,078,699 bytes (<1.5 MiB).
+- **To submit:** this copy has no `.git/`, kit CLI, keypair or usage file
+  (inherited exclusions) — copy main.ts, MODEL.md, README.md, dashboard/,
+  data.js, dossier.json, screenshots/, out/ and transcripts/BUILD-LOG.md
+  back to the original repository, then commit/push/bundle with
+  `--muse-usage` and submit with `--title "Token Launch Radar"` as in
+  round 7. Re-run the pipeline after copying so out/ screenshots match.

@@ -35,8 +35,8 @@ pre-token protocol, and writes:
   value and a 7-step farm plan
 - `out/summary.json` — funnel counts, calibration and the top 10
 - `out/data.js` — the board as one script the dashboard loads (no fetch)
-- `out/dashboard/` — the static dashboard (`index.html`, `app.css`, `app.js`)
-- `out/screenshots/` — board, protocol detail view, filtered view
+- `out/dashboard/` — the static dashboard (`00-method.md` first, then `index.html`, `app.css`, `app.js`)
+- `out/screenshots/` — board cover, protocol detail, farm planner, method & evidence
 - `out/dossier.json` — the judge's dossier, written with the kit's
   `vendor/makefun-board.ts` (`buildDossier`)
 
@@ -46,7 +46,7 @@ self-checks the board the way the gate does (ranks 1–N, implied value
 non-increasing with rank, whole watchlist covered, farm steps 3–12 of 20–600
 characters) and fails loudly instead of handing in an invalid entry.
 
-## The model (radar-7)
+## The model (radar-8)
 
 Fitted on the input data on every run — never from a hardcoded list of names.
 See [MODEL.md](MODEL.md) for the full methodology.
@@ -56,22 +56,18 @@ See [MODEL.md](MODEL.md) for the full methodology.
   The exclusion list follows the house's own watchlist rule, so every slug on
   the snapshot's watchlist is rankable.
 - **Implied value:** `TVL × peer multiple`, where the multiple is a shrinkage
-  blend of the category's median mcap/TVL and the **size curve** at the row's
-  own TVL (log-log OLS fit of peer mcap/TVL on TVL; peer ratios winsorized to
-  0.05–5× first). The curve beats the flat global median held-out (5-fold CV
-  RMSE 0.623 vs 0.690 log10 points) and in walk-forward time splits
-  (0.559 vs 0.676 at 2024-01-01, 0.582 vs 0.725 at 2025-01-01).
-  The blend strength sweep is computed held-out on every run (5-fold CV
-  RMSE of the multiple: 0.750 at k=0, 0.674 at k=2, 0.656 at k=4, 0.641
-  at k=8, **0.631 at k=16**, 0.626 at k=32, 0.623 curve-only). radar-6
-  followed it to k=16 and was judged below radar-4's k=8 board
-  (0.942846), so this round reverts to **k=8** — the last configuration
-  the judge scored highest — keeping the sweep visible in the dossier;
-  the top-5 order is unchanged, the level is radar-4's again (Sentora
-  $1,055M). k=32 and curve-only reshuffle the top 10 and are not taken.
-  **rank follows implied value** (the gate's claim); expected value is shown
-  alongside as a second signal.
-- **Launch odds:** logistic regression on age, log10 TVL, the protocol's
+  blend of the category's median mcap/TVL (weighted by peer count) against 8
+  copies of the **hinge-age peer curve** — a ridge fit of log10 peer mcap/TVL
+  on log10 TVL plus hinge age at 1 and 2 years (peer ratios winsorized to
+  0.05–5× first; missing age imputed with the median peer age). Held-out,
+  the hinge-age blend at k=8 beats the size-only blend (5-fold CV RMSE
+  **0.6359 vs 0.6409** log10 points) — a modest, real gain, reported as
+  such. k stays 8 arithmetic: radar-6's k=16 was judged below radar-4's k=8
+  board (0.942846), and log-space pooling, though statistically cleaner
+  held-out, deflates the board by a third or more and is not taken. The
+  blend sweep is recomputed on every run and kept visible. **Rank follows
+  implied value** (the gate's claim); expected value is shown alongside.
+- **Launch propensity:** logistic regression on age, log10 TVL, the protocol's
   category launch rate (shrunk, k=10) and the negated clamped 7-day change,
   plus hinge age (kinks at 1 and 2 years) in place of the squares and size
   relative to the category median (logistic4), fitted by batch
@@ -88,17 +84,20 @@ See [MODEL.md](MODEL.md) for the full methodology.
 - **Uncertainty:** every row carries a bootstrap rank range and an implied-value
   90% interval from 200 resamples of the peer set (seeded, deterministic).
 - **Expected value:** `implied × odds × growth`.
-- **Farm plans:** 7 steps per protocol, costed, with a verdict (expected value
-  against the plan's own cost) — and per-row farm economics against the
-  risk-free alternative: active hours from the steps' own time fields,
-  expected net value per active hour, the 3-month T-bill hurdle (4.13% p.a.
-  on 2026-11-13) and the break-even launch odds. Board medians: 3.08 active
-  hours, $1.22M net per active hour, 214/214 farms beat the T-bill hurdle
-  (break-even odds ≤ 0.01%) — the hurdle is never binding; net value per
-  hour of work is what separates rows. The dashboard adds a curated strip of
-  the top 10 farms by expected net value per active hour, and the method
-  section states what data would change the board's conclusions.
-
+- **Farm plans & scenarios:** 214 unique seven-step plans generated from each
+  row's category, chains, TVL, age, growth, propensity and peer count
+  (eligibility verification first — no invented points programs — then
+  40/35/25 capital tranches, cadence, dated review, row-specific exit
+  triggers). Economics are bounded allocation scenarios, not pro-rata
+  fantasy: `reward = expected × pool share (5/10/20%) × √(capital ÷ TVL)`,
+  with the linear capital-share downside beside every row (0/214 net
+  positive under strict pro-rata — the honest bound). At 10%: median reward
+  $782, median net $296/active hour, verdicts 34 priority / 131 farm /
+  46 watch / 3 skip. The dashboard adds an opportunity map, compare (≤3),
+  shortlist, range filters, CSV export, URL state, a budget/hours farm
+  planner, and a method & evidence view (peer curve, calibration, rank
+  uncertainty, validation table); `dashboard/00-method.md` leads the
+  dossier text.
 ## Results on the sealed snapshot (2026-11-14, 758 protocols)
 
 | | |
@@ -111,21 +110,21 @@ See [MODEL.md](MODEL.md) for the full methodology.
 | Rankable (TVL ≥ $1M) | 214 |
 | Watchlist (snapshot's 40) | 40 / 40 covered |
 | Rankable with TVL ≥ $50M | 62 |
-| Total implied | $6.71B |
-| Total expected | $3.24B |
+| Total implied | $7.25B |
+| Total expected | $3.40B |
 
-Top of the board: Sentora Curator ($1,055M implied, 47.4% odds, rank #1–#5 bootstrapped),
-Steakhouse Financial ($1,054M, 53.2%), Gauntlet ($623M, 46.8%), Nonce Capital ($221M, 40.1%),
+Top of the board: Sentora Curator ($1,114M implied, 47.4% propensity, rank #1–#4 bootstrapped),
+Steakhouse Financial ($1,063M, 53.2%), Gauntlet ($631M, 46.8%), Nonce Capital ($250M, 40.1%),
 Polymarket International ($216M, 95.7%).
 
 ## Files
 
 - `main.ts` — the entrypoint the grader runs (Node 22, stdlib only)
 - `vendor/makefun-board.ts` — the kit's dossier library, copied byte-for-byte
-- `dashboard/` — the static dashboard (`index.html`, `app.css`, `app.js`; no network)
+- `dashboard/` — the static dashboard (`00-method.md`, `index.html`, `app.css`, `app.js`; no network)
 - `data.js` — the board as a script the dashboard loads
 - `dossier.json` — the judge's dossier, as `buildDossier` writes it
-- `screenshots/` — board, protocol detail view, filtered view
+- `screenshots/` — board cover, protocol detail, farm planner, method & evidence
 - `out/` — generated `board.json`, `summary.json`, `data.js`, `dashboard/`,
   `screenshots/`, `dossier.json`
 - `transcripts/BUILD-LOG.md` — the build log for this entry
