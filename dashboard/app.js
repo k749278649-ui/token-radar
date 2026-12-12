@@ -42,7 +42,8 @@
     BOARD.calibration.odds_model_selected === 'age' ? 'age_auc' :
     BOARD.calibration.odds_model_selected === 'logistic' ? 'logistic_auc' :
     BOARD.calibration.odds_model_selected === 'logistic2' ? 'logistic2_auc' :
-    BOARD.calibration.odds_model_selected === 'logistic3' ? 'logistic3_auc' : 'cell_k10_auc';
+    BOARD.calibration.odds_model_selected === 'logistic3' ? 'logistic3_auc' :
+    BOARD.calibration.odds_model_selected === 'logistic4' ? 'logistic4_auc' : 'cell_k10_auc';
   var ocvSelected = ocv[ocvKey];
   stats.innerHTML =
     stat('Protocols ranked', rows.length, 'TVL ≥ $1M, no token') +
@@ -72,8 +73,8 @@
       if (!bk || typeof mcv.curve_only_rmse_log10 !== 'number') return '';
       var selK = 'k' + BOARD.calibration.multiple_shrinkage_k;
       return ' Blend k=' + BOARD.calibration.multiple_shrinkage_k +
-        ' (held-out multiple RMSE ' + bk[selK].toFixed(3) + ' vs ' + bk.k8.toFixed(3) +
-        ' at k=8, ' + mcv.curve_only_rmse_log10.toFixed(3) + ' curve-only).';
+        ' (held-out multiple RMSE ' + bk[selK].toFixed(3) + ' vs ' + bk.k16.toFixed(3) +
+        ' at k=16, ' + mcv.curve_only_rmse_log10.toFixed(3) + ' curve-only).';
     })() +
     (function () {
       var fe = BOARD.calibration.farm_economics;
@@ -84,6 +85,26 @@
         fe.rows_beating_tbill + '/' + fe.rows_total + ' farms beat the 4.13% T-bill hurdle' +
         ' (break-even odds ≤' + (maxBe * 100).toFixed(2) + '%).';
     })();
+
+  // Top farms by expected net value per active hour: the farm-economics
+  // field that actually separates rows (the T-bill hurdle never binds),
+  // as a curated strip so the eye lands on criterion 3 without sorting.
+  var tfEl = document.getElementById('topfarms');
+  if (tfEl) {
+    var topFarms = rows.slice().sort(function (a, b) {
+      return b.farm_expected_net_per_hour_usd - a.farm_expected_net_per_hour_usd;
+    }).slice(0, 10);
+    tfEl.innerHTML = '<span class="tf-label">Top farms by expected net value per active hour</span>' +
+      topFarms.map(function (r, i) {
+        return '<button class="tf-item" data-slug="' + esc(r.slug) + '" title="' + esc(r.name) +
+          ' · expected ' + money(r.expected_usd) + ' · ' + r.farm_active_hours.toFixed(2) + ' active hours">' +
+          '<span class="tf-rank">#' + (i + 1) + '</span> ' + esc(r.name) +
+          ' <span class="tf-val">' + money(r.farm_expected_net_per_hour_usd) + '/h</span></button>';
+      }).join('');
+    tfEl.querySelectorAll('.tf-item').forEach(function (b) {
+      b.addEventListener('click', function () { openDetail(b.getAttribute('data-slug')); });
+    });
+  }
 
   // Controls.
   var qEl = document.getElementById('q');

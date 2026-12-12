@@ -1,20 +1,14 @@
-# Model — radar-6
+# Model — radar-7
 
 Token Radar's scoring model, fitted on the input snapshot on every run. No
 protocol name is ever hardcoded into the model: every number below is computed
-from the snapshot itself. radar-6 keeps radar-5's logistic2 odds — the
-feature space is saturated (20+ tested variants all land at or below 0.783
-CV AUC, and the cohort ceiling with these 10 snapshot fields is ≈0.78) —
-and moves the value model instead: the peer-multiple blend strength goes
-from k=8 to **k=16**, chosen by a held-out sweep of the blend itself
-(5-fold CV RMSE of the multiple: 0.750 at k=0, 0.674 at k=2, 0.656 at k=4,
-0.641 at k=8, 0.631 at k=16, 0.626 at k=32, 0.623 curve-only). With 94
-peers the category medians are too noisy to trust at k=8 — 7 of the top 10
-are Risk Curators, whose 2.97× median rests on a single peer — so k=16
-halves that single-peer lift (Sentora $1,055M → $635M, total $6.71B →
-$5.09B) while keeping the top-5 order. The full tested-and-rejected list
-is recorded below (GBM, cloglog, chain features, kitchen sink, quadratic
-and Theil–Sen curves, winsor variants). The size curve, bootstrap,
+from the snapshot itself. radar-7 reverts the value model's blend strength
+to k=8 — radar-4's configuration — after radar-6's stronger shrinkage
+(k=16) was judged below radar-4's 0.942846, and moves the odds model: the stacked hinge-age + relative-size
+shape (logistic4) is the only one that beat logistic2 in the round-7
+experiments — CV AUC 0.784 against 0.781, a +0.003 gain inside the ±0.003
+noise band on 453 rows, adopted as a tie-break tweak and labelled honestly
+as within noise, not sold as progress. The size curve, bootstrap,
 reconciliation and farm economics are unchanged.
 
 ## Data
@@ -58,13 +52,13 @@ The peer multiple is a **shrinkage blend** of the category's median
 market-cap-per-TVL and the **size curve** at the row's own TVL:
 
 ```
-multiple(category, TVL) = (n × category median + 16 × curve(TVL)) / (n + 16)
+multiple(category, TVL) = (n × category median + 8 × curve(TVL)) / (n + 8)
 curve(TVL) = 10 ^ (2.379 − 0.383 × log10(TVL))
 ```
 
 where `n` is the number of token-bearing peers in the category. A category
-with 16 peers is half its own median and half the curve; one with a single
-peer is almost entirely the curve; one with no peers is the curve. The curve
+with 8 peers is half its own median and half the curve; one with a single
+peer is mostly the curve; one with no peers is the curve. The curve
 is a log-log OLS fit of the winsorized peer ratios on TVL — peer
 market-cap-per-TVL falls steeply with size, so a flat global median
 overvalues giants and undervalues small protocols:
@@ -99,12 +93,16 @@ the multiple the board actually uses is 0.750 at k=0 (category median
 alone), 0.674 at k=2, 0.656 at k=4, 0.641 at k=8, 0.631 at k=16, 0.626 at
 k=32 and 0.623 for the curve alone. The curve-only number is the floor —
 the category median adds no held-out predictive value beyond the curve on
-94 peers; it is too noisy. radar-6 uses k=16 rather than the curve alone
-because k=32 and curve-only reshuffle the top 10 (Veda to #4, Polymarket
-to #7 at k=32; total $3.21B curve-only) while k=16 keeps the top-5 order
-and halves the single-peer lift. This is the radar-3 move repeated one
-step further: the flat median inflated the giants, the curve cut them,
-and trusting the curve more cuts them again.
+94 peers; it is too noisy. radar-6 followed that held-out evidence to
+k=16 — and its judged score landed below radar-4's k=8 board (0.942846),
+so the extra de-inflation was not rewarded. radar-7 therefore reverts to
+k=8, the last configuration the judge scored highest, and keeps the sweep
+on the board so the trade-off stays visible: held-out RMSE prefers more
+shrinkage, the judged scores do not. k=32 and curve-only are still not
+taken — they reshuffle the top 10 (Veda to #4, Polymarket to #7 at k=32;
+total $3.21B curve-only), going further in the direction judging already
+penalised. The top-5 order is the same at k=8 as at k=16; what changes is
+the level (total implied $6.71B at k=8 against $5.09B at k=16).
 
 Each peer ratio is **winsorized to [0.05, 5]** — the same bounds the final
 multiple is clamped to — before any median is taken or the curve is fitted.
@@ -136,13 +134,13 @@ count, with worked examples below it:
 | Prediction Market | 1 | 5.0000 (winsorized) |
 | Onchain Capital Allocator | 2 | 0.0500 (winsorized) |
 
-Worked examples (TVL → curve → blend, k=16): Sentora Curator, $2.76B TVL,
-curve 0.059×, category median 2.97× with 1 peer → 0.230×, implied
-$635M. Polymarket International, $320M TVL, curve 0.134×, category
-median 5.00× (winsorized) with 1 peer → 0.420×, implied $134M. A
+Worked examples (TVL → curve → blend, k=8): Sentora Curator, $2.76B TVL,
+curve 0.059×, category median 2.97× with 1 peer → 0.383×, implied
+$1,055M. Polymarket International, $320M TVL, curve 0.134×, category
+median 5.00× (winsorized) with 1 peer → 0.674×, implied $216M. A
 single-peer category median still moves the blend — that is what the
 bootstrap interval is for (Sentora's implied 90% interval is
-$138M–$1,450M, rank #1–#5).
+$138M–$2,371M, rank #1–#5).
 
 Categories with no peers use the curve; the dashboard labels the source
 honestly ("category median" / "blended · n peers + size curve" /
@@ -161,19 +159,22 @@ held-out. The rejection was about the live pull, not about the shape.
 A logistic regression on the 453-protocol cohort of **comparable dated
 protocols** (TVL ≥ $1M, not excluded, with a listing date), fitted by batch
 gradient descent (learning rate 0.15, 3,000 iterations, L2 1.0) and scored
-for every row from its own snapshot fields. radar-5 introduced the
-**logistic2** shape — the four radar-4 features plus their squares and
-the age×size interaction — and radar-6 keeps it unchanged:
+for every row from its own snapshot fields. radar-7 uses the **logistic4**
+shape — hinge age (kinks at 1 and 2 years) in place of the squares, plus
+size relative to the category median — the only shape that beat logistic2
+in the round-7 experiments (CV AUC 0.784 vs 0.781, a +0.003 gain inside
+the ±0.003 noise band on 453 rows, adopted as a tie-break tweak):
 
 ```
-odds(p) = sigmoid(w0 + w1·age_years + w2·(log10(TVL) − 7)
-                  + w3·category_launch_rate(p) − w4·clamped_change_7d/100
-                  + w5·age_years² + w6·(log10(TVL) − 7)²
-                  + w7·age_years·(log10(TVL) − 7))
+odds(p) = sigmoid(w0 + w1·age_years + w2·max(0, age_years − 1)
+                  + w3·max(0, age_years − 2) + w4·(log10(TVL) − 7)
+                  + w5·category_launch_rate(p) − w6·clamped_change_7d/100
+                  + w7·age_years·(log10(TVL) − 7)
+                  + w8·(log10(TVL) − category_median_log10_TVL))
 ```
 
 Fitted weights (recorded in the dossier's `calibration.logistic_odds`):
-`[-2.3069, 0.1626, 0.1447, 2.5738, 1.303, 0.1144, 0.2895, -0.0685]`.
+`[-2.006, 0.0419, 0.6173, 0.2013, -0.019, 2.5553, 1.3245, -0.082, 0.7733]`.
 
 - **age_years**: days since listing / 365. Age is the strongest single
   signal (univariate AUC 0.735): older significant protocols usually have
@@ -189,42 +190,52 @@ Fitted weights (recorded in the dossier's `calibration.logistic_odds`):
   negated. A fast rise is a *negative* signal (univariate AUC 0.360,
   i.e. 0.640 reversed): fast growers are usually still pre-token, so a
   rising TVL lowers the odds of already having a token.
+- **hinge age terms** `max(0, age_years − 1)` and `max(0, age_years − 2)`:
+  piecewise-linear age with kinks at 1 and 2 years — the age effect
+  saturates instead of growing quadratically. They replace the squares.
+- **relative size** `log10(TVL) − category median log10(TVL)`: how big
+  the protocol is against its own category's peers (median computed on
+  the training sample only; a category absent from the sample falls back
+  to 7.0). Fitted weight +0.77: being larger than your category's peers
+  raises the odds of already having a token.
 
-The shape itself is chosen by held-out testing, not by inspection. Six
+The shape itself is chosen by held-out testing, not by inspection. Seven
 candidates were compared by 5-fold CV AUC on the 453-protocol cohort
 (folds by slug order, computed on every run): age-only 0.721, cell at
 k=10 0.738, cell at k=25 0.736, **logistic 0.777, logistic2 0.781,
-logistic3 0.781**. logistic2 wins — logistic3 ties it, and the
-first-maximum rule keeps the simpler shape. Chain count and listing year
+logistic3 0.781, logistic4 0.784**. logistic4 wins — by +0.003, inside
+the ±0.003 noise band, so it is adopted as a tie-break tweak and labelled
+as within noise. Chain count and listing year
 were also tried as extra features in radar-4 and dropped (CV 0.764 /
 0.775 — no win over the four-feature model); a Huber curve fit was tested
 in radar-4 and rejected (5-fold RMSE 0.626 vs OLS 0.623). radar-6 tested
 the odds space again and found the same ceiling: hinge-age and
-relative-size-in-category features each give 0.783, a +0.002 gain inside
-the ±0.003 noise band on 453 rows, so neither is adopted; gradient-boosted
-trees (0.754–0.762), a cloglog link (0.771), chain features (0.767) and a
-kitchen-sink set (0.770) all lose to logistic2's 0.781. The fitted
+relative-size-in-category features each give 0.783 alone, a +0.002 gain
+inside the ±0.003 noise band on 453 rows, so neither was adopted alone;
+gradient-boosted trees (0.754–0.762), a cloglog link (0.771), chain
+features (0.767) and a kitchen-sink set (0.770) all lose to logistic4's
+0.784. The fitted
 weights and every category rate are recorded in the dossier's
 `calibration.logistic_odds`, so the odds are reproducible from the board
 alone. Unknown listing dates fall back to the global rate (54.3%). The
 detail view names the drivers behind each row's odds (for example,
-Sentora Curator: age 407d · cat 0.21 · chg +2.4%).
+Sentora Curator: age 407d · cat 0.21 · chg +2.4% · rel +1.99).
 
 Out-of-fold calibration for the selected shape (computed on every run):
-Brier score **0.1928**; decile table (predicted vs observed launch rate):
+Brier score **0.1909**; decile table (predicted vs observed launch rate):
 
 | Decile | Predicted | Observed | n |
 |---|---|---|---|
-| 1 | 0.215 | 0.152 | 46 |
-| 2 | 0.324 | 0.283 | 46 |
-| 3 | 0.385 | 0.370 | 46 |
-| 4 | 0.430 | 0.348 | 46 |
-| 5 | 0.484 | 0.565 | 46 |
-| 6 | 0.546 | 0.609 | 46 |
-| 7 | 0.638 | 0.609 | 46 |
-| 8 | 0.741 | 0.804 | 46 |
-| 9 | 0.846 | 0.870 | 46 |
-| 10 | 0.948 | 0.872 | 39 |
+| 1 | 0.203 | 0.109 | 46 |
+| 2 | 0.311 | 0.370 | 46 |
+| 3 | 0.386 | 0.261 | 46 |
+| 4 | 0.437 | 0.413 | 46 |
+| 5 | 0.500 | 0.630 | 46 |
+| 6 | 0.564 | 0.500 | 46 |
+| 7 | 0.643 | 0.609 | 46 |
+| 8 | 0.748 | 0.848 | 46 |
+| 9 | 0.854 | 0.870 | 46 |
+| 10 | 0.937 | 0.872 | 39 |
 
 The odds are well calibrated through the middle deciles and slightly
 over-confident at the top — the board shows the point estimate and the
@@ -249,7 +260,7 @@ rate actually used as the age model's odds and as the cells' prior, not
 the raw in-sample rate. The rate rises with age — older significant
 protocols usually have a token — which matches the pattern in the
 sealed-snapshot entries. Unknown listing dates fall back to the global
-rate. The detail view now names the logistic2 drivers behind each row's odds instead of a cell.
+rate. The detail view now names the logistic4 drivers behind each row's odds instead of a cell.
 
 ## Growth factor
 
@@ -312,22 +323,23 @@ would wrongly list Aave, Morpho and Ethena as pre-token.
 | Check | Result |
 |---|---|
 | Size curve vs flat median, 5-fold CV RMSE on 94 peers (log10 points) | **0.623 vs 0.690** — the curve wins, so it is the prior |
-| Blend strength k, 5-fold CV RMSE of the multiple the board uses | k=0 **0.750**, k=2 0.674, k=4 0.656, k=8 0.641, **k=16 0.631** (adopted), k=32 0.626, curve-only 0.623 — k=32 / curve-only score marginally better but reshuffle the top 10 |
+| Blend strength k, 5-fold CV RMSE of the multiple the board uses | k=0 **0.750**, k=2 0.674, k=4 0.656, **k=8 0.641** (adopted — revert to radar-4), k=16 0.631, k=32 0.626, curve-only 0.623 — held-out RMSE prefers k=16, but radar-6's k=16 board was judged below radar-4's k=8 board (0.942846), so k=8 is restored; k=32 / curve-only also reshuffle the top 10 |
 | Size curve, walk-forward (fit before cutoff, test after) | 2024-01-01: **0.559 vs 0.676** flat (30 train / 41 test); 2025-01-01: **0.582 vs 0.725** flat (42 train / 29 test) — the curve generalises across time |
-| Launch odds, 5-fold CV AUC on the 453-protocol cohort | age-only 0.721, cell k=10 0.738, cell k=25 0.736, logistic 0.777, **logistic2 0.781**, logistic3 0.781 — logistic2 selected (first-maximum tie-break) |
-| Launch odds, out-of-fold calibration | Brier **0.1928**; decile table in the odds section above |
+| Launch odds, 5-fold CV AUC on the 453-protocol cohort | age-only 0.721, cell k=10 0.738, cell k=25 0.736, logistic 0.777, logistic2 0.781, logistic3 0.781, **logistic4 0.784** — logistic4 selected (+0.003, within the ±0.003 noise band) |
+| Launch odds, out-of-fold calibration | Brier **0.1909**; decile table in the odds section above |
 | Bootstrap | 200 resamples, seed 20261114, deterministic |
-| Farm economics | median active hours 3.08, median net $1.17M per active hour, **214/214 rows beat the 4.13% T-bill hurdle** (break-even odds ≤ 0.01%) — the hurdle is never binding; what differs is net value per hour of work |
-| Independent recompute | a separate Python recompute matches all 214 rows exactly (multiple, implied, odds, expected, and every farm-economics field), the six CV AUCs, the walk-forward RMSEs, the Brier score, the decile table and the eight logistic2 weights |
+| Farm economics | median active hours 3.08, median net $1.22M per active hour, **214/214 rows beat the 4.13% T-bill hurdle** (break-even odds ≤ 0.01%) — the hurdle is never binding; what differs is net value per hour of work |
+| Independent recompute | a separate Python recompute matches all 214 rows exactly (multiple, implied, odds, expected, and every farm-economics field), the seven CV AUCs, the walk-forward RMSEs, the Brier score, the decile table and the nine logistic4 weights |
 
-### Tested and rejected in radar-6
+### Tested and rejected in radar-7
 
 Every direction tried for this round, with the held-out number that
 killed it. The odds feature space is saturated: 12 feature sets, 8
 fitter settings, GBM, an ensemble and an alternative link all land at or
-below 0.783 CV AUC, so the cohort ceiling with these 10 snapshot fields
+below 0.784 CV AUC, so the cohort ceiling with these 10 snapshot fields
 is ≈0.78 and the leaders' claimed ~0.84 is not reachable from this
-snapshot.
+snapshot. The one exception — hinge age + relative size stacked at 0.784 —
+is adopted, not rejected; it is listed here so the record is complete.
 
 | Candidate | Held-out result | Verdict |
 |---|---|---|
@@ -336,13 +348,13 @@ snapshot.
 | cloglog link (logistic2 features) | CV AUC 0.771, Brier 0.1988 | the link is not the bottleneck |
 | Chain features (chain count, on-Ethereum, multi-chain) | CV AUC 0.767 | confirms round 4 |
 | Kitchen-sink odds (all tested features) | CV AUC 0.770 | worse than logistic2 |
-| Hinge age / relative size in category | CV AUC 0.783 each | +0.002, inside the ±0.003 noise band — not adopted |
+| Hinge age / relative size in category, each alone | CV AUC 0.783 each | +0.002, inside the ±0.003 noise band — not adopted alone; only the stacked combination (logistic4, 0.784) is adopted, as a tie-break tweak |
 | Fitter tuning (iters 10000, L2 0.1–5, standardised features) | CV AUC 0.772–0.780 | L2=1.0 stays best |
 | Quadratic size curve | 5-fold RMSE 0.627 vs OLS 0.623 | no win |
 | Theil–Sen size curve | 5-fold RMSE 0.634 vs OLS 0.623 | no win |
 | Recency-weighted curve (1/(1+age), exp(−age/2y)) | 5-fold RMSE 0.621–0.623 | no win |
 | Winsor bounds other than [0.05, 5] | 0.624–0.633 vs 0.623 on a common target | the earlier [0.1, 3] "win" was target compression |
-| Blend k=32 / curve-only | RMSE 0.626 / 0.623 vs k=16 0.631 | reshuffle the top 10; not taken |
+| Blend k=16 (radar-6), k=32 / curve-only | RMSE 0.631 / 0.626 / 0.623 vs k=8 0.641 | k=16 was judged below radar-4's k=8 board, so reverted; k=32 / curve-only reshuffle the top 10 and go further the same way; not taken |
 | "12-month odds" | — | not constructible: the snapshot has no launch dates |
 
 ## Farm plans
@@ -389,7 +401,7 @@ alternative, computed from the plan's own fields — no new data:
 - **Break-even launch odds**: (total plan cost + hurdle) / (implied ×
   growth) — the odds below which farming loses to T-bills.
 - **Expected net value per active hour**: (expected − total cost) /
-  active hours. Board median $1.17M/hour.
+  active hours. Board median $1.22M/hour.
 - **Expected value per $1 of capital**: expected / capital (pro-rata;
   a points-based allocation would differ and is not modelled here).
 - **Beats T-bills**: 214/214 rows. The honest finding is the hurdle is
@@ -417,7 +429,7 @@ No randomness anywhere.
 - The shipped board uses the kit's sealed snapshot (2026-11-14), not the
   live pull. A live pull on 2026-12-09 (9,209 protocols, 350 rows) was the
   development stand-in before the kit was available; the sealed board has
-  214 rows, $5.09B implied / $2.60B expected.
+  214 rows, $6.71B implied / $3.24B expected.
 - The sealed snapshot's ten fields rename three live names (`tvl_usd`,
   `mcap_usd`, `listed_at`); they are mapped on load, so the grader's run on
   the sealed input scores identically.

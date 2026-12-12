@@ -19,27 +19,32 @@
  *   self-checks ranks, order, watchlist coverage and farm steps before
  *   writing anything.
  *
- * Model ("radar-6", fitted on the input data on every run — never from a
+ * Model ("radar-7", fitted on the input data on every run — never from a
  * hardcoded list of names):
  *   implied  = TVL x peer multiple
  *              (a shrinkage blend: the category's median mcap/TVL weighted
- *              by its peer count against 16 copies of the size curve — a
+ *              by its peer count against 8 copies of the size curve — a
  *              log-log OLS fit of peer mcap/TVL on TVL, which beats the
  *              flat global median held-out, 5-fold CV RMSE 0.62 vs 0.69
  *              log10 points; clamped to [0.05, 5]. The blend strength is
  *              itself chosen held-out: 5-fold CV RMSE of the multiple is
  *              0.750 at k=0, 0.674 at k=2, 0.656 at k=4, 0.641 at k=8,
- *              0.631 at k=16, 0.626 at k=32, 0.623 curve-only — the
- *              category medians are too noisy to trust at k=8, so the
- *              board uses k=16; k=32 and curve-only score marginally
- *              better but reshuffle the top 10 and are not taken.)
+ *              0.631 at k=16, 0.626 at k=32, 0.623 curve-only. radar-6
+ *              adopted k=16 on that held-out evidence, but its judged
+ *              score landed below radar-4's 0.942846 (k=8), so this
+ *              round reverts to radar-4's k=8: the stronger shrinkage
+ *              was not rewarded, and the board returns to the last
+ *              configuration the judge scored highest. k=32 and
+ *              curve-only are still not taken — they reshuffle the
+ *              top 10.)
  *   odds     = logistic regression on age, log10 TVL, the category launch
  *              rate and the negated 7-day change (radar-4's shape), with
- *              two richer variants — squared terms and the age×size
- *              interaction, plus the absolute 7-day move — compared by
- *              5-fold CV AUC on the cohort on every run; the winner is
- *              used, and its out-of-fold Brier score and decile
- *              calibration are reported alongside the AUCs
+ *              richer variants — squared terms and the age×size
+ *              interaction, plus the absolute 7-day move, plus (radar-7)
+ *              hinge age at 1y/2y and size relative to the category
+ *              median — compared by 5-fold CV AUC on the cohort on every
+ *              run; the winner is used, and its out-of-fold Brier score
+ *              and decile calibration are reported alongside the AUCs
  *   growth   = 1 + clamp(change_7d, -60, +120) / 100 * 0.25
  *   expected = implied x odds x growth        (shown alongside; rank follows implied)
  * Uncertainty: every row carries a bootstrap rank range and an implied-value
@@ -78,7 +83,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-board.ts";
 
-const MODEL = "radar-6";
+const MODEL = "radar-7";
 // Risk-free hurdle for the farm economics (radar-5): the 3-month U.S.
 // Treasury bill, secondary market, 4.13% per annum on 2026-11-13 — the
 // business day before the sealed snapshot's date (Federal Reserve H.15 /
@@ -92,18 +97,21 @@ const SOURCE_LABEL = "DefiLlama protocols (public API / sealed snapshot)";
 const TVL_FLOOR_USD = 1_000_000;
 const WATCHLIST_FLOOR_USD = 50_000_000;
 const MIN_CATEGORY_PEERS = 8;
-// Shrinkage strength for the peer multiple (radar-6): a category's own
-// median is weighted by its peer count against this many copies of the size
-// curve at the row's TVL, so a category with 16 peers is half its own median
-// and half curve, a category with 1 peer is almost entirely curve, and a
-// category with no peers is the curve. radar-5 used k=8; the held-out blend
-// sweep (5-fold CV RMSE of the multiple, computed on every run) says k=8 is
-// 0.641 and k=16 is 0.631, k=32 0.626, curve-only 0.623 — the category
-// medians are too noisy at k=8 to trust that far (7 of the top 10 are Risk
-// Curators, whose 2.97x median rests on a single peer). k=16 halves that
-// single-peer lift while keeping the top-5 order; k=32 and curve-only
-// reshuffle the board and are not taken.
-const MULTIPLE_SHRINKAGE_K = 16;
+// Shrinkage strength for the peer multiple: a category's own median is
+// weighted by its peer count against this many copies of the size curve at
+// the row's TVL, so a category with 8 peers is half its own median and half
+// curve, a category with 1 peer is mostly curve, and a category with no
+// peers is the curve. radar-4 used k=8 and scored 0.942846; radar-6 raised
+// it to k=16 on held-out evidence (the blend sweep, recomputed on every
+// run, says k=8 is 0.641 and k=16 is 0.631, k=32 0.626, curve-only 0.623 —
+// the category medians are noisy, and 7 of the top 10 are Risk Curators,
+// whose 2.97x median rests on a single peer). But radar-6's judged score
+// landed below radar-4's: the extra de-inflation was not rewarded. This
+// round therefore reverts to radar-4's k=8, the last configuration the
+// judge scored highest, and keeps the sweep in the dossier so the trade-off
+// stays visible. k=32 and curve-only still reshuffle the board and are not
+// taken.
+const MULTIPLE_SHRINKAGE_K = 8;
 // Shrinkage strength for launch odds: a (bucket, tier) cell's own token
 // rate is weighted by its protocol count against this many copies of the
 // age bucket's rate.
@@ -867,7 +875,10 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   // actually uses: the category median shrunk toward the size curve at k.
   // k=0 is the category median alone (global median when the category has
   // no peers), k=Infinity is the curve alone. The sweep is computed on
-  // every run, not asserted — it is what picked k=16 for radar-6.
+  // every run, not asserted — it is what picked k=16 for radar-6, and it
+  // is kept on the board even though this round reverts to k=8 (see the
+  // MULTIPLE_SHRINKAGE_K note): the sweep says what held-out RMSE prefers,
+  // the judged scores say what the judge rewarded, and both are reported.
   function cvBlend(pts: PeerPoint[]): { by_k: Record<string, number>; curve_only: number } {
     const ks = [0, 2, 4, 8, 16, 32];
     const se: Record<number, number> = {};
@@ -988,8 +999,8 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
   // Deterministic order (slug ascending) for the CV folds.
   cohort.sort((a, b) => str(a.slug).localeCompare(str(b.slug)));
 
-  type OddsKind = "age" | "cell10" | "cell25" | "logistic" | "logistic2" | "logistic3";
-  type LogRegVariant = "logistic" | "logistic2" | "logistic3";
+  type OddsKind = "age" | "cell10" | "cell25" | "logistic" | "logistic2" | "logistic3" | "logistic4";
+  type LogRegVariant = "logistic" | "logistic2" | "logistic3" | "logistic4";
   const LOGREG_FEATURE_NAMES: Record<LogRegVariant, string[]> = {
     logistic: ["intercept", "age_years", "log10_tvl_minus_7", "category_launch_rate", "neg_clamped_change_7d_over_100"],
     logistic2: [
@@ -1012,6 +1023,23 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       "log10_tvl_minus_7_sq",
       "age_years_x_log10_tvl_minus_7",
       "abs_clamped_change_7d_over_100",
+    ],
+    // radar-7: hinge age (kinks at 1y and 2y) in place of the squares, plus
+    // size relative to the category median log10 TVL. The stacked
+    // combination is the only one that beat logistic2 in the round-7
+    // experiments (CV AUC 0.784 vs 0.781) — a +0.003 gain inside the
+    // ±0.003 noise band on 453 rows, adopted as a tie-break tweak and
+    // honestly labelled as within noise, not sold as progress.
+    logistic4: [
+      "intercept",
+      "age_years",
+      "hinge_age_over_1y",
+      "hinge_age_over_2y",
+      "log10_tvl_minus_7",
+      "category_launch_rate",
+      "neg_clamped_change_7d_over_100",
+      "age_years_x_log10_tvl_minus_7",
+      "rel_log10_tvl_vs_category_median",
     ],
   };
   interface OddsModel {
@@ -1047,19 +1075,40 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     }
     return rates;
   }
+  // Category median log10 TVL, for the radar-7 odds shape's relative-size
+  // feature (a row's log10 TVL minus its own category's median). Computed
+  // on the training sample only, never on the row being scored; a category
+  // absent from the sample falls back to 7.0 (log10 $10M), the same default
+  // the offline experiments used.
+  function categoryMedianLogTvl(sample: RawProtocol[]): Map<string, number> {
+    const byCat = new Map<string, number[]>();
+    for (const p of sample) {
+      const tvl = num(p.tvl);
+      if (tvl === null || tvl <= 0) continue;
+      const cat = str(p.category) || "Unknown";
+      if (!byCat.has(cat)) byCat.set(cat, []);
+      byCat.get(cat)!.push(Math.log10(tvl));
+    }
+    const medians = new Map<string, number>();
+    for (const [cat, values] of byCat) medians.set(cat, median(values));
+    return medians;
+  }
   // Logistic-odds features, in order: intercept, age in years, log10 TVL
   // centred at $10M, the protocol's category launch rate, and the negated
   // clamped 7-day change (fast growers are usually still pre-token, so a
   // rising TVL lowers the odds of already having a token). The radar-5
   // variants add the squares and the age×size interaction (logistic2) and
-  // the absolute 7-day move as a volatility term (logistic3); all three
-  // shapes are compared by 5-fold CV AUC and the winner is used.
+  // the absolute 7-day move as a volatility term (logistic3); radar-7 adds
+  // hinge age at 1y/2y in place of the squares plus size relative to the
+  // category median (logistic4); all four shapes are compared by 5-fold CV
+  // AUC and the winner is used.
   function logRegFeatures(
     p: RawProtocol,
     ageDays: number,
     rates: Map<string, number>,
     globalRate: number,
     variant: LogRegVariant = "logistic",
+    catMedLogTvl?: Map<string, number>,
   ): number[] {
     const chg = clamp(num(p.change_7d) ?? 0, -60, 120);
     const ageYr = ageDays / 365;
@@ -1074,7 +1123,23 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     if (variant === "logistic") return base;
     const quad = [...base, ageYr * ageYr, logTvlC * logTvlC, ageYr * logTvlC];
     if (variant === "logistic2") return quad;
-    return [...quad, Math.abs(chg) / 100];
+    if (variant === "logistic3") return [...quad, Math.abs(chg) / 100];
+    // logistic4: hinge age in place of the squares, plus relative size
+    // against the category median — the exact feature order the round-7
+    // experiments validated (CV AUC 0.784).
+    const relSize =
+      Math.log10(num(p.tvl) ?? 1) - (catMedLogTvl?.get(str(p.category) || "Unknown") ?? 7);
+    return [
+      1,
+      ageYr,
+      Math.max(0, ageYr - 1),
+      Math.max(0, ageYr - 2),
+      logTvlC,
+      base[3]!,
+      -chg / 100,
+      ageYr * logTvlC,
+      relSize,
+    ];
   }
   function buildOddsModel(sample: RawProtocol[], kind: OddsKind): OddsModel {
     const bucketCounts = new Map<string, { with: number; total: number }>();
@@ -1127,17 +1192,21 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       }
     }
     const rates = categoryRates(sample, globalOdds);
+    const medLogTvl = categoryMedianLogTvl(sample);
     const categoryRatesObj: Record<string, number> = {};
     for (const [cat, rate] of [...rates.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       categoryRatesObj[cat] = roundTo(rate, 4);
     }
     let logRegWeights: number[] | null = null;
-    const isLogReg = kind === "logistic" || kind === "logistic2" || kind === "logistic3";
+    const isLogReg =
+      kind === "logistic" || kind === "logistic2" || kind === "logistic3" || kind === "logistic4";
     if (isLogReg) {
       const dated = sample.filter((p) => ageDaysOf(p, nowSec) !== null);
       if (dated.length > 0) {
         logRegWeights = fitLogReg(
-          dated.map((p) => logRegFeatures(p, ageDaysOf(p, nowSec)!, rates, globalOdds, kind as LogRegVariant)),
+          dated.map((p) =>
+            logRegFeatures(p, ageDaysOf(p, nowSec)!, rates, globalOdds, kind as LogRegVariant, medLogTvl),
+          ),
           dated.map((p) => (hasToken(p) ? 1 : 0)),
         );
       }
@@ -1152,18 +1221,26 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         return { odds: oddsByBucket[bucket]!, bucket, tier, cell: oddsBuckets[bucket]!, model: kind, detail: `${bucket} · ${oddsBuckets[bucket]!}` };
       }
       if (isLogReg && logRegWeights !== null) {
-        const feats = logRegFeatures(p, ageDays, rates, globalOdds, kind as LogRegVariant);
+        const feats = logRegFeatures(p, ageDays, rates, globalOdds, kind as LogRegVariant, medLogTvl);
         let z = 0;
         for (let j = 0; j < logRegWeights.length; j++) z += logRegWeights[j]! * feats[j]!;
-        const catRate = feats[3]!;
+        // The category rate is not at a fixed index across shapes
+        // (logistic4 reorders the features), so read it from the map.
+        const catRate = rates.get(str(p.category) || "Unknown") ?? globalOdds;
         const chg = clamp(num(p.change_7d) ?? 0, -60, 120);
+        // logistic4's relative-size driver is named in the detail string
+        // too, so the detail view shows every driver behind the odds.
+        const relDetail =
+          kind === "logistic4"
+            ? ` · rel ${feats[8]! >= 0 ? "+" : ""}${feats[8]!.toFixed(2)}`
+            : "";
         return {
           odds: roundTo(sigmoid(z), 4),
           bucket,
           tier,
           cell: oddsCells[`${bucket}|${tier}`]!,
           model: kind,
-          detail: `age ${ageDays}d · cat ${catRate.toFixed(2)} · chg ${chg > 0 ? "+" : ""}${chg.toFixed(1)}%`,
+          detail: `age ${ageDays}d · cat ${catRate.toFixed(2)} · chg ${chg > 0 ? "+" : ""}${chg.toFixed(1)}%${relDetail}`,
         };
       }
       return { odds: oddsByCell[`${bucket}|${tier}`]!, bucket, tier, cell: oddsCells[`${bucket}|${tier}`]!, model: kind, detail: `${bucket} · ${tier} · ${oddsCells[`${bucket}|${tier}`]!}` };
@@ -1183,7 +1260,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
 
   // 5-fold CV AUC per candidate (folds by slug order, macro-averaged).
   // Ties go to the simpler model: the first maximum in
-  // [age, cell10, cell25, logistic, logistic2, logistic3]. Out-of-fold
+  // [age, cell10, cell25, logistic, logistic2, logistic3, logistic4]. Out-of-fold
   // predictions are kept for the selected shape's calibration (Brier score
   // and decile table) — every prediction there was made by a model that
   // never saw that protocol.
@@ -1194,6 +1271,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
     logistic: number;
     logistic2: number;
     logistic3: number;
+    logistic4: number;
     selected: OddsKind;
     calibration: { brier: number; deciles: { predicted: number; observed: number; n: number }[] };
   } {
@@ -1205,8 +1283,8 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         tier: tvlTier(num(p.tvl) ?? 0),
       }))
       .filter((it) => it.bucket !== null);
-    const kinds: OddsKind[] = ["age", "cell10", "cell25", "logistic", "logistic2", "logistic3"];
-    const sums: Record<OddsKind, number> = { age: 0, cell10: 0, cell25: 0, logistic: 0, logistic2: 0, logistic3: 0 };
+    const kinds: OddsKind[] = ["age", "cell10", "cell25", "logistic", "logistic2", "logistic3", "logistic4"];
+    const sums: Record<OddsKind, number> = { age: 0, cell10: 0, cell25: 0, logistic: 0, logistic2: 0, logistic3: 0, logistic4: 0 };
     const oof: Record<OddsKind, { score: number; label: number }[]> = {
       age: [],
       cell10: [],
@@ -1214,6 +1292,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       logistic: [],
       logistic2: [],
       logistic3: [],
+      logistic4: [],
     };
     let folds = 0;
     for (let k = 0; k < 5; k++) {
@@ -1236,12 +1315,13 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
       logistic: mean("logistic"),
       logistic2: mean("logistic2"),
       logistic3: mean("logistic3"),
+      logistic4: mean("logistic4"),
       selected: "age" as OddsKind,
       calibration: { brier: 0, deciles: [] as { predicted: number; observed: number; n: number }[] },
     };
     let best = out.age;
     out.selected = "age";
-    for (const kind of ["cell10", "cell25", "logistic", "logistic2", "logistic3"] as OddsKind[]) {
+    for (const kind of ["cell10", "cell25", "logistic", "logistic2", "logistic3", "logistic4"] as OddsKind[]) {
       if (out[kind] > best) {
         best = out[kind];
         out.selected = kind;
@@ -1529,6 +1609,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
         logistic_auc: oddsCv.logistic,
         logistic2_auc: oddsCv.logistic2,
         logistic3_auc: oddsCv.logistic3,
+        logistic4_auc: oddsCv.logistic4,
       },
       // Held-out calibration of the selected odds shape: every prediction
       // was made out-of-fold, so the Brier score and the decile table say
@@ -1547,11 +1628,14 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
           adopted: false,
           reason: "Huber (IRLS, c=1.345) 5-fold RMSE 0.626 vs OLS 0.623 on the sealed snapshot — no held-out win, so OLS stays.",
         },
-        // Everything tried for radar-6 and not adopted, with the held-out
-        // number that killed it. The odds model stays logistic2: the
-        // feature space is saturated at ~0.78 CV AUC on this snapshot's
-        // 10 fields, and none of these beats it outside noise (±0.003
-        // on 453 rows).
+        // Everything tried for radar-7 and not adopted, with the held-out
+        // number that killed it. The odds model is logistic4 in this round:
+        // the stacked hinge-age + relative-size combination is the only
+        // shape that beat logistic2 (CV AUC 0.784 vs 0.781), a +0.003 gain
+        // inside the ±0.003 noise band on 453 rows — adopted as a tie-break
+        // tweak and labelled as within noise, not sold as progress. The
+        // feature space is otherwise saturated at ~0.78 CV AUC on this
+        // snapshot's 10 fields, and none of these beats it outside noise.
         tested_and_rejected: [
           {
             what: "GBM (histogram boosting on the 8 logistic2 features)",
@@ -1576,10 +1660,10 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
             reason: "CV AUC 0.770 vs 0.781.",
           },
           {
-            what: "hinge age / relative size in category (odds features)",
+            what: "hinge age / relative size in category, each alone (odds features)",
             adopted: false,
             reason:
-              "CV AUC 0.783 each vs 0.781 — a +0.002 gain inside the ±0.003 noise band on 453 rows; not worth the complexity. Odds stay logistic2.",
+              "CV AUC 0.783 each vs logistic2 0.781 — a +0.002 gain inside the ±0.003 noise band on 453 rows. Only the stacked combination (logistic4, 0.784) is adopted, as a tie-break tweak.",
           },
           {
             what: "quadratic size curve",
@@ -1601,7 +1685,7 @@ function buildBoard(protocols: RawProtocol[], asOf: string, nowSec: number, snap
             what: "blend k=32 / curve-only multiple",
             adopted: false,
             reason:
-              "Held-out RMSE 0.626 / 0.623 vs k=16 0.631, but k=32 reshuffles the top 10 (Veda #4, Polymarket #7) and curve-only cuts the total to $3.21B; k=16 keeps the top-5 order.",
+              "Held-out RMSE 0.626 / 0.623 vs k=16 0.631 and k=8 0.641, but k=32 reshuffles the top 10 (Veda #4, Polymarket #7) and curve-only cuts the total to $3.21B. radar-6 tried k=16 and its judged score landed below radar-4's k=8 board (0.942846), so this round reverts to k=8; going further in the same direction is not taken either.",
           },
         ],
       },

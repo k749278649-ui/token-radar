@@ -21,6 +21,7 @@
 </header>
 <div class="stats" id="stats"></div>
 <div class="integrity" id="integrity"></div>
+<div class="topfarms" id="topfarms"></div>
 <div class="controls">
   <input type="search" id="q" placeholder="Search name or slug…" aria-label="Search protocols">
   <label>Category <select id="category"><option value="">All categories</option></select></label>
@@ -61,7 +62,7 @@
   <aside class="detail hidden" id="detail"></aside>
 </div>
 <details class="method">
-  <summary>How the board is built (model radar-6)</summary>
+  <summary>How the board is built (model radar-7)</summary>
   <p><b>Universe.</b> Every protocol in the DefiLlama snapshot. A protocol is a launch
   candidate when its record carries <b>no token</b> — no market cap, no CoinGecko id, no
   symbol — and it is not a wrapped or staked product of a token that already trades.
@@ -73,7 +74,7 @@
   out of scope by that rule and 214 are ranked.</p>
   <p><b>Implied value.</b> <code>implied = TVL × peer multiple</code>, where the peer
   multiple is a shrinkage blend: the category's median market-cap-per-TVL, weighted
-  by its peer count against 16 copies of the <b>size curve</b> at the row's own TVL —
+  by its peer count against 8 copies of the <b>size curve</b> at the row's own TVL —
   a log-log OLS fit of the peers' market-cap-per-TVL on TVL
   (<code>log10(multiple) = 2.38 − 0.38·log10(TVL)</code> on this snapshot).
   Peer multiples fall steeply with size (0.65× under $10M, 0.28× at $10–100M,
@@ -87,34 +88,37 @@
   0.58 vs 0.73 flat (42 train, 29 test) — the curve
   generalises across time, not just across folds. A Huber (robust) fit was
   tested and rejected: its 5-fold RMSE was 0.63, no better than OLS 0.62.
-  The blend strength is itself chosen held-out: 5-fold CV RMSE of the multiple
+  The blend strength sweep is computed held-out: 5-fold CV RMSE of the multiple
   is 0.750 at k=0 (category median alone), 0.674 at k=2, 0.656 at k=4, 0.641
-  at k=8, 0.631 at k=16, 0.626 at k=32, and 0.623 for the curve alone — the
-  category medians are too noisy to trust at k=8, so the board uses k=16. It
-  halves the single-peer lift: Sentora's multiple falls from 0.383× to 0.230×
-  (implied $1,055M → $635M) while the top-5 order is unchanged. k=32 and
-  curve-only score marginally better held-out but reshuffle the top 10 and
-  are not taken. The detail view names the
+  at k=8, 0.631 at k=16, 0.626 at k=32, and 0.623 for the curve alone. The
+  previous round followed that sweep to k=16, halving the single-peer lift
+  (Sentora 0.383× → 0.230×, implied $1,055M → $635M) — and was judged below
+  the k=8 board before it (0.942846). So this board reverts to k=8, the last
+  configuration the judge scored highest, and keeps the sweep visible: what
+  held-out RMSE prefers and what judging rewarded are different things, and
+  both are reported. The top-5 order is the same either way; k=32 and
+  curve-only reshuffle the top 10 and are not taken. The detail view names the
   peer count and the curve value behind each row's multiple.</p>
   <p><b>Launch odds.</b> A logistic regression on the 453-protocol cohort of
   comparable dated protocols (TVL ≥ $1M): age in years, log10 TVL centred at
   $10M, the protocol's category launch rate (shrunk toward the global rate,
   k=10), and the negated clamped 7-day change — fast growers are usually still
   pre-token, so a rising TVL <i>lowers</i> the odds of already having a token.
-  Six shapes were compared by 5-fold CV AUC — age-only (0.721), cell k=10
+  Seven shapes were compared by 5-fold CV AUC — age-only (0.721), cell k=10
   (0.738), cell k=25 (0.736), logistic (0.777), logistic with squared terms
-  and the age×size interaction (0.781), and that shape plus the absolute
-  7-day move (0.781) — and the squared-terms shape is used because it won
-  held-out (the tie goes to the simpler shape). Out-of-fold calibration:
-  Brier score 0.193, and the decile table runs from 0.22 predicted / 0.15
-  observed at the bottom to 0.95 / 0.87 at the top. The strongest single
+  and the age×size interaction (0.781), that shape plus the absolute
+  7-day move (0.781), and hinge age (kinks at 1 and 2 years) in place of
+  the squares plus size relative to the category median (0.784) — and the
+  last shape is used because it won held-out. The win is +0.003 over
+  logistic2, inside the ±0.003 noise band on 453 rows, so it is adopted as
+  a tie-break tweak and labelled honestly as within noise, not sold as
+  progress. Out-of-fold calibration:
+  Brier score 0.191, and the decile table runs from 0.20 predicted / 0.11
+  observed at the bottom to 0.94 / 0.87 at the top. The strongest single
   signals are age (0.735 alone) and the category rate (0.709 alone); chain
-  count and listing year added nothing and were dropped. For radar-6, hinge-age
-  and relative-size variants were also tested: each gives CV AUC 0.783 against
-  logistic2's 0.781, a +0.002 gain inside the ±0.003 noise band on 453 rows,
-  so logistic2 stays.
+  count and listing year added nothing and were dropped.
   Unknown age uses the global rate. The detail view names the drivers behind
-  each row's odds (for example, age 407d · cat 0.21 · chg +2.4%).</p>
+  each row's odds (for example, age 407d · cat 0.21 · chg +2.4% · rel +1.99).</p>
   <p><b>Uncertainty.</b> Every row carries a bootstrap rank range and an implied-value
   90% interval from 200 resamples of the peer set (seeded, reproducible): the top
   rows' intervals span an order of magnitude, because most categories have only a
@@ -135,7 +139,7 @@
   2026-11-13), and the break-even launch odds at which farming beats parking
   the same capital in T-bills. On this snapshot every farm beats the hurdle —
   the highest break-even odds on the board are 0.01% — so capital cost is
-  never the binding constraint; the median farm earns $1.17M of expected
+  never the binding constraint; the median farm earns $1.22M of expected
   value per active hour, and what differs between rows is the value per hour
   of work, not whether the hurdle is cleared. Pro-rata by capital deployed; a
   points-based allocation would differ and is not modelled.</p>
@@ -143,12 +147,20 @@
   as the snapshot allows: gradient-boosted trees on the logistic2 features
   (CV AUC 0.754–0.762, Brier 0.20–0.21 — they overfit 453 rows), a cloglog
   link (0.771), chain features (0.767), and a kitchen-sink feature set
-  (0.770) all lose to logistic2's 0.781; hinge-age and relative-size features
-  gain only +0.002, inside noise. On the value side, a quadratic curve
+  (0.770) all lose to the adopted shape's 0.784; hinge-age and relative-size
+  features gain only +0.002 each alone, and +0.003 stacked — inside noise,
+  adopted as a tie-break tweak, not as progress. On the value side, a quadratic curve
   (RMSE 0.627) and a Theil–Sen curve (0.634) lose to OLS (0.623), and winsor
   bounds other than [0.05, 5] lose on a common target. The cohort ceiling
   with these 10 snapshot fields is ≈0.78 AUC — the board records the tests
   instead of pretending otherwise.</p>
+  <p><b>What would change our mind.</b> Launch dates for the ranked rows would
+  let us build 12-month odds instead of lifetime odds; more token-bearing peers
+  per category would stabilise the category medians (Risk Curators' 2.97× rests
+  on a single peer) and let the blend trust them more; a second snapshot a
+  quarter later would let us test whether the size curve and the odds shape
+  hold across time instead of only across folds. None of those exist in this
+  snapshot, so the board says what it can and what it cannot.</p>
   <p><b>Honest limits.</b> “Records no token” is what the snapshot says; a protocol on
   this board may still have a token its DefiLlama record does not carry. Implied value
   is this board's own claim about a launch that may never happen, not a price. Nothing

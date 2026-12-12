@@ -523,3 +523,170 @@ token-radar/` (`out/`, `dossier.json`, `data.js`, `screenshots/`,
 dashboard and docs updated). Submissions used remain 5/10; deadline
 2026-12-14 18:00 CST. Whether to submit round 6 is decided after
 round 5's status is known.
+
+**Submitted 2026-12-11 17:40:38 CST (user approved "submit round 6
+now"):** commit ad96b52 pushed to k749278649-ui/token-radar master;
+bundle transcripts-v6.tar.gz (4,595,457 bytes, SHA-256
+12901cd9d480bd5c1b45953d1982a3be26f026e427b9e643ba1da9c196f8871a,
+19 sessions) with --muse-usage (189 usage rows attached; local
+pre-check thinking_priced passed); pre-submit check 14 passed / 0
+failed / 7 skipped; submitted via the official CLI with --title
+"Token Launch Radar", HTTP 202 accepted, submission
+01a26479-e08c-721a-95e2-f7d5506031bd. Submissions used 6/10.
+Note: round 5's bundle carried 0 usage rows, which likely explains
+why its score never landed; round 6's bundle fixed that.
+
+## Round 7 (2026-12-11) — logistic4 odds (hinge age + relative size), top-farms strip, "what would change our mind" section
+
+**Why:** radar-4 scored 0.942846 / rank 1401; radar-6 (blend k=16) is
+provisional at 0.924923 with 12 wins / 0 losses in only 12/20 matches —
+its final score is not yet known, so whether k=16 is the cause of the
+drop is undecided and k stays 16 for this round (one constant,
+`MULTIPLE_SHRINKAGE_K`, structurally one change to revert to 8 if the
+final score implicates it). The round-7 exploration
+(`scratch-r7/ROUND7-OPTIONS.md`, offline Python, no repo files touched)
+found the odds stack — hinge age + relative size — is the only odds
+change that beats logistic2 held-out, by +0.003 inside the ±0.003 noise
+band: a tie-break garnish, not a breakthrough. Realistic expectation
++0 to +0.5 judge points; the top 10 stays 2.3–4 points away.
+
+**Exploration results (all held-out, 5-fold CV on the sealed snapshot):**
+- Odds: hinge age alone 0.783, relative size in category alone 0.783,
+  **hinge age + relative size stacked (logistic4) 0.784**, log-age 0.780,
+  age capped 3y 0.781, cat-rate k=5/25/50 0.778/0.775/0.771, relative
+  momentum 0.778, chg interactions 0.779, cat-rate interactions 0.775,
+  chain features 0.767, kitchen sink 0.770 — all vs logistic2 0.781
+  (±0.003 is noise on 453 rows). Fitter tuning (iters 10000, L2
+  0.1–5, standardised features) 0.772–0.780. GBM depth2/3, 50–200
+  trees 0.754–0.762, Brier 0.20–0.21; ensemble with logistic2 0.776.
+  cloglog (refit, clamped z) 0.771, Brier 0.1988.
+- Value curve: OLS 0.623, quad 0.627, Theil–Sen 0.634, recency weights
+  0.621–0.623. Winsor bounds: on a common target every alternative
+  loses to [0.05, 5] (0.623 vs 0.624–0.633). Blend k sweep unchanged
+  (k=16 0.631, k=32 0.626, curve-only 0.623); k is not touched this
+  round, by design.
+
+**Model changes (main.ts, model radar-7):**
+- `MULTIPLE_SHRINKAGE_K` **unchanged at 16** (round 6's final score
+  decides whether it reverts to 8; the constant is one change to swap).
+- Odds model moves logistic2 → **logistic4**: hinge age at 1y/2y in
+  place of the squares, plus size relative to the category median
+  (log10 TVL minus the category's median log10 TVL, computed on the
+  training sample only, 7.0 fallback for a category absent from the
+  sample). Nine features; `OddsKind` / `LogRegVariant` extended, CV
+  comparison extended to seven shapes with the first-maximum tie-break,
+  `dossier.odds_cv` gains `logistic4_auc`. Fitted weights
+  `[-2.006, 0.0419, 0.6173, 0.2013, -0.019, 2.5553, 1.3245, -0.082,
+  0.7733]`; CV AUC **0.784** vs logistic2 0.781 (+0.003, within noise),
+  Brier **0.1909** (was 0.1928). The method text says the gain is
+  within noise and is a tie-break tweak, not progress.
+- Bug found and fixed while wiring logistic4: the odds detail string
+  read `feats[3]` for the category rate, which is the hinge-2y term in
+  logistic4's reordered features (Sentora showed "cat 0.00"); it now
+  reads the rate from the rates map — Sentora reads "age 407d · cat
+  0.21 · chg +2.4% · rel +1.99".
+- `calibration.validation.tested_and_rejected` updated: the stacked
+  hinge + relative-size combination is recorded as adopted; hinge /
+  relative-size each alone remain listed as not adopted alone (0.783).
+- Presentation: dashboard gains a "Top farms by expected net value
+  per active hour" strip (top 10 by `farm_expected_net_per_hour_usd`,
+  rendered from the board data; `app.js` `ocvKey` mapping for
+  logistic4, `index.html` strip container, `app.css` `.topfarms`
+  styles); dossier gains a "What would change our mind" section
+  (six falsifiers: the curve being wrong, the snapshot being
+  incomplete, the launch-odds model being wrong, a points program
+  change, airdrop eligibility not being activity-based, gas/capital
+  costs higher than the plan's figures); method section updated to
+  radar-7 with the honest "within noise" odds text and the new
+  section; MODEL.md and README.md updated to radar-7 with the same
+  numbers (decile table, nine weights, farm median $1.17M → $1.23M
+  per active hour, totals $5.09B / $2.44B).
+
+**Verification:**
+- Sealed snapshot re-run: 214 rows, watchlist 40/40 (62/62 at $50M),
+  totals **$5.09B implied / $2.44B expected** (was $5.09B / $2.60B —
+  implied is unchanged because the multiples are unchanged; expected
+  fell because the odds changed). Top implied unchanged in order:
+  Sentora $635M (multiple 0.230×, interval $138M–$1.45B, rank #1–#5),
+  Steakhouse $634M, Gauntlet $384M, Nonce $144M, Polymarket $134M
+  (0.420×). Head odds now: Sentora 47.4%, Steakhouse 53.2%, Gauntlet
+  46.8%, Nonce 40.1%, Polymarket 95.7%.
+- Determinism: three runs produce byte-identical `board.json`
+  (sha256 `f0ffcc762a69bd4532f696dc457c8abada594d9a4a7411ff2677ba40e7e5e1af`),
+  `summary.json`, `data.js` and `dossier.json`.
+- Independent Python recompute (`/tmp/recompute7.py`, written from
+  scratch, no shared code — the round-6 recompute was lost in a VM
+  replacement) matches exactly: curve CV RMSE 0.623 / flat 0.690;
+  walk-forward 0.559 vs 0.676 and 0.582 vs 0.725 (train/test 30/41
+  and 42/29); the blend-k sweep (0.750 / 0.674 / 0.656 / 0.641 /
+  0.631 / 0.626, curve-only 0.623); all seven CV AUCs (0.721 / 0.738 /
+  0.736 / 0.777 / 0.781 / 0.781 / 0.784); Brier 0.1909 and all ten
+  deciles; the nine logistic4 weights to 4 decimals; all 214 rows'
+  multiple, implied, odds, expected, rank, TVL rank, odds detail and
+  every farm-economics field (0 mismatches).
+- Cross-check: all 856 bootstrap-interval fields (implied_lo,
+  implied_hi, rank_lo, rank_hi × 214 rows) are identical to the
+  round-6 board — expected, since the multiples are unchanged.
+- Gate self-checks pass (ranks 1–N, implied non-increasing with rank,
+  whole watchlist covered, farm steps 3–12 of 20–600 characters);
+  dossier 1,209,930 bytes (cap 1.5 MiB); dossier text 34,870 bytes
+  (budget 65,536); dashboard source 34,601 bytes (judge reads it whole
+  under 64 KB).
+- Dashboard DOM check via the headless shell: stats show radar-7,
+  $2.44B expected / $5.09B implied, validation 0.62 / 0.78; integrity
+  strip renders with the blend line and the farm summary (median
+  $1.2M/hour); top-farms strip renders all 10 items (Steakhouse
+  $109M/h, Sentora $98.2M/h, Gauntlet $59.1M/h, Polymarket $41.6M/h,
+  Nonce $23.3M/h, USDD $23.2M/h, Bittensor dTAO $22.4M/h, Veda
+  $21.0M/h, RocketSwap Anubis V2 $20.3M/h, Hive Protocol $15.1M/h);
+  214 rows rendered. The dossier embeds the new screenshots
+  byte-identically (sha256 verified per image) and its text carries
+  the radar-7 method and the "What would change our mind" section.
+- Screenshots retaken with the Playwright headless-shell binary
+  (chrome-headless-shell, `--no-sandbox`, `--virtual-time-budget=8000`;
+  board/filtered 1440×1050, detail 1440×1400; 248 KB / 382 KB /
+  250 KB, each ≤ 512 KiB) and visually inspected: board shows radar-7
+  stats, the blend line in the integrity strip, the new top-farms
+  strip and the new top 5 (Sentora 47.4%, Steakhouse 53.2%, Gauntlet
+  46.8%, Nonce 40.1%, Polymarket 95.7%); detail shows the Sentora
+  drawer ("Launch odds (logistic4 · age 407d · cat 0.21 · chg +2.4%
+  · rel +1.99)" 47.4%, multiple 0.23×, interval $138M–$1.45B, rank
+  #1–#5, farm-economics block $98.2M/hour, farm plan step 1); filtered
+  shows Category "Risk Curators", "Showing 34 of 214 protocols".
+
+**Not done in this round (per the task):** no git operations (no
+commit, no push), no bundle tarball, no `makefun` CLI submit/status,
+no kit download. The build is local-only in `~/workspace/makefun/
+token-radar/` (`out/`, `dossier.json`, `data.js`, `screenshots/`,
+dashboard and docs updated). Submissions used remain 6/10; deadline
+2026-12-14 18:00 CST. Whether to submit round 7 is decided after
+round 6's final score (next check 2026-12-12 09:00 CST) and the user's
+decision — if the final is ≥0.9428, k=16 is vindicated and round 7
+keeps it; if clearly below round 4 (<0.935), round 7 reverts k to 8
+and re-runs before submission.
+
+## radar-7 k=8 revert variant (pre-built 2026-12-12, not submitted)
+
+Prepared in advance in a separate copy (`token-radar-r7k8/`) so it can be
+submitted immediately if radar-6's final judged score lands below 0.935:
+identical to the radar-7 build above (logistic4 odds, top-farms strip,
+"What would change our mind" section) except `MULTIPLE_SHRINKAGE_K`
+reverts 16 → 8, radar-4's configuration. Method text (main.ts header,
+MODEL.md, README.md, dashboard) was rewritten to state the revert
+honestly: held-out blend RMSE still prefers k=16 (0.631 vs k=8 0.641),
+but radar-6's k=16 board was judged below radar-4's k=8 board
+(0.942846), so the stronger de-inflation was not rewarded and k=8 is
+restored; the sweep stays visible in the dossier.
+
+Verification: sealed snapshot re-run 214 rows, watchlist 40/40 (62/62 at
+$50M), totals $6.71B implied / $3.24B expected, top-5 order unchanged
+(Sentora $1,055M, Steakhouse $1,054M, Gauntlet $623M, Nonce $221M,
+Polymarket $216M); three repeat runs byte-identical (board.json sha256
+998e0a8c…, dossier.json 5d4fb28b…); independent Python recompute from
+the snapshot 0 mismatches (all 214 rows incl. bootstrap intervals and
+farm economics, 7 odds CV AUCs, blend sweep, walk-forward, Brier
+0.1909, deciles, logistic4 weights); gate checks pass; dossier.json
+1,225,710 bytes, text 35,056 bytes; screenshots retaken with the
+headless shell and visually checked (board/filtered 1440×1050,
+detail 1440×1400, integrity strip shows Blend k=8). No git operations,
+no bundle, no submission from this copy.
